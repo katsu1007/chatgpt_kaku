@@ -12,12 +12,16 @@ export async function pdfImage(file, page = 1) {
   const lib = window.pdfjsLib || (window.pdfjsLib = await import(base + 'pdf.min.mjs'));
   lib.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
   const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false, cMapUrl: base + 'cmaps/', cMapPacked: true }).promise;
-  const pg = await doc.getPage(Math.min(Math.max(1, page), doc.numPages));
-  const v1 = pg.getViewport({ scale: 1 }), sc = Math.min(3, 2200 / Math.max(v1.width, v1.height)), vp = pg.getViewport({ scale: sc });
-  const cv = document.createElement('canvas'); cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
-  const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
-  await pg.render({ canvasContext: cx, viewport: vp }).promise;
-  return { src: cv.toDataURL('image/jpeg', 0.8), w: cv.width, h: cv.height, pages: doc.numPages };
+  try {
+    const pg = await doc.getPage(Math.min(Math.max(1, page), doc.numPages));
+    const v1 = pg.getViewport({ scale: 1 }), sc = Math.min(3, 2200 / Math.max(v1.width, v1.height)), vp = pg.getViewport({ scale: sc });
+    const cv = document.createElement('canvas'); cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+    const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
+    await pg.render({ canvasContext: cx, viewport: vp }).promise;
+    return { src: cv.toDataURL('image/jpeg', 0.8), w: cv.width, h: cv.height, pages: doc.numPages };
+  } finally {
+    await doc.destroy();
+  }
 }
 export async function fileImage(file, page) {
   if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) return pdfImage(file, page);

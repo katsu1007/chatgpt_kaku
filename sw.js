@@ -1,18 +1,21 @@
 /* KAKU Service Worker — オフライン対応とキャッシュ管理
  * アプリを更新したら VERSION の数字を上げてください（古いキャッシュが自動で消えます）。 */
-const VERSION = "2026-11-30.1";
-const CACHE = "kaku-generation-" + VERSION;
+const VERSION = "2026-11-30.2";
+const CACHE = "chatgpt-kaku-field-" + VERSION;
 
 /* 最初に必ず保存するもの（これが揃えばオフラインで起動できる） */
 const CORE = [
   "./",
   "./index.html",
   "./css/app.css",
+  "./css/field.css",
   "./js/main.js",
   "./js/app.js",
   "./js/calc.js",
   "./js/workcheck.js",
   "./js/takeoff-assist.js",
+  "./js/field-tools.js",
+  "./js/board.js",
   "./js/undo.js",
   "./js/makers.js",
   "./js/reader2/frame.js",
@@ -135,7 +138,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k.startsWith("kaku-generation-") && k !== CACHE).map((k) => caches.delete(k)));
+    await Promise.all(keys.filter((k) => k.startsWith("chatgpt-kaku-field-") && k !== CACHE).map((k) => caches.delete(k)));
     await self.clients.claim();
   })());
 });

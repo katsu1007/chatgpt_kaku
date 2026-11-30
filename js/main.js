@@ -22,7 +22,7 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
         .map(reg => reg.unregister()));
       const keys = await caches.keys();
       await Promise.all(keys
-        .filter(key => key.startsWith('kaku-generation-'))
+        .filter(key => key.startsWith('chatgpt-kaku-field-'))
         .map(key => caches.delete(key)));
       console.info('KAKU: Service Worker を停止しました（オンライン動作）');
     } catch (e) {

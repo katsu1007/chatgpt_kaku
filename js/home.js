@@ -75,8 +75,6 @@ registerView('home', async el => {
   const avgGross = withNet.length ? withNet.reduce((s, x) => s + x.t.grossPct, 0) / withNet.length : 0;
   const errs = sums.reduce((s, x) => s + x.errors, 0);
   const thisMonth = ps.filter(p => new Date(p.createdAt).getMonth() === new Date().getMonth() && new Date(p.createdAt).getFullYear() === new Date().getFullYear()).length;
-  const h = new Date().getHours();
-  const hello = h < 10 ? 'おはようございます' : h < 18 ? 'こんにちは' : 'おつかれさまです';
   const last = ps[0];
   const feed = ps.flatMap(p => [
     { t: p.updatedAt, txt: `「${p.name || '名前のない案件'}」を更新`, id: p.id },
@@ -84,19 +82,20 @@ registerView('home', async el => {
   ]).filter(x => x.t).sort((a, b) => b.t - a.t).slice(0, 7);
 
   el.innerHTML = `
-    <div class="hello">
-      <div style="flex:1;min-width:240px"><div class="eyebrow">KAKU ・ ${new Date().toLocaleDateString('ja-JP', { month: 'long', day: 'numeric', weekday: 'short' })}</div>
-        <h2>${hello}${state.company.person ? '、' + esc(state.company.person) + 'さん' : ''}</h2>
-        <p>${ps.length ? `見積中・提出済の案件が ${open.length} 件あります。${errs ? `確認が必要な所が ${errs} か所あります。` : ''}` : '最初の案件を作ってみましょう。'}</p></div>
-      <button class="btn primary big" id="newBtn">${icon('plus')}新しい見積もり</button>
-    </div>
-    <div class="eyebrow">何をしますか？</div>
-    <div class="actions">
-      <button class="action" id="aNew"><div class="ic">${icon('plus')}</div><b>見積もりを作る</b><span>現場の情報と部屋の寸法を入れると、数量が自動で出ます</span></button>
-      <button class="action" id="aLast" ${last ? '' : 'disabled'}><div class="ic b">${icon('folder')}</div><b>続きから</b><span>${last ? esc(last.name || '名前のない案件') + ' を開く' : 'まだ案件がありません'}</span></button>
-      <button class="action" id="aDwg"><div class="ic y">${icon('layers')}</div><b>図面から拾う</b><span>JWW・DXF・PDFを読んで、部屋・器具・照明・配線・3Dまで</span></button>
-      <a class="action" href="#/master"><div class="ic g">${icon('tag')}</div><b>単価を確かめる</b><span>品目と単価、掛け率を会社に合わせます</span></a>
-    </div>
+    <section class="field-hero">
+      <div class="field-hero-copy">
+        <time>${new Date().toLocaleDateString('ja-JP', { month: 'long', day: 'numeric', weekday: 'short' })}</time>
+        <h2>見積ワークスペース</h2>
+        <p>${ps.length ? `進行中の見積 ${open.length}件${errs ? ` ・ 要確認 ${errs}か所` : ''}` : '図面や現場の寸法から、新しい見積もりを作成できます。'}</p>
+        <div class="row"><button class="btn primary big" id="newBtn">${icon('plus')}新しい見積もり</button>
+        <button class="btn field-secondary" id="aDwg">${icon('layers')}図面から拾う</button></div>
+      </div>
+      <div class="field-hero-side">
+        <span>最後に更新した案件</span>
+        <button class="field-recent" id="aLast" ${last ? '' : 'disabled'}>${icon('folder')}<strong>${last ? esc(last.name || '名前のない案件') : '案件はまだありません'}</strong>${icon('next')}</button>
+        <a href="#/master">単価マスターを開く ${icon('next')}</a>
+      </div>
+    </section>
     <div class="kpis">
       <button class="kpi link" data-kpi="open"><div class="k">見積中・提出済の合計</div><div class="v money">${yen(openSum)}</div><div class="s">税込・${open.length} 件 ・ 一覧を見る ›</div></button>
       <button class="kpi link" data-kpi="all"><div class="k">案件</div><div class="v num">${ps.length}<span class="small muted"> 件</span></div><div class="s">今月 ${thisMonth} 件 ・ 一覧を見る ›</div></button>
@@ -114,7 +113,6 @@ registerView('home', async el => {
       </div>
     </div>`;
   $('#newBtn').onclick = create;
-  $('#aNew').onclick = create;
   $('#aDwg').onclick = () => { const p = newProject(); go('#/p/' + encodeURIComponent(p.id) + '/2'); };
   el.querySelectorAll('[data-kpi]').forEach(b => b.onclick = () => {
     const k = b.dataset.kpi;

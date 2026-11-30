@@ -1,5 +1,8 @@
+import { boardHtml } from './board.js';
+import { currentFin } from './roomfin.js';
+import { openPdfCompare } from './field-tools.js';
 /* ⑤ 書類：見積書・請求書・内訳書（印刷してPDF保存）、Excel・CSV、見積もりの履歴と比較 */
-import { state, touch, opts, go } from './app.js';
+import { state, touch, opts, go, masterItems } from './app.js';
 import { totals, check, compare, roomGeom, KINDS, specOf } from './calc.js';
 import { projectXlsx, projectCsv } from './export.js';
 import { floorsOf, autoFloors, floorBreakdown } from './floors.js';
@@ -21,6 +24,8 @@ export function docsStep({ p, body, refresh }) {
         <button class="docbtn" data-doc="invoice">${icon('print')}<div><b>請求書</b><span>振込先は設定の会社情報から</span></div></button>
         <button class="docbtn" data-doc="breakdown">${icon('grid')}<div><b>内訳書</b><span>工事の種類ごと・部屋ごとの数量</span></div></button>
         <button class="docbtn" data-doc="survey">${icon('checkc')}<div><b>現場調査のチェックリスト</b><span>印刷して現場に持って行く紙。部屋ごとの確かめる欄つき</span></div></button>
+        <button class="docbtn" data-doc="board">${icon('layers')}<div><b>数量の根拠ボード</b><span>図面・部屋別の数量・見積を印刷</span></div></button>
+        <button class="docbtn" data-doc="pdfCompare">${icon('compare')}<div><b>旧図と改訂図を比較</b><span>PDFを端末内で重ねる</span></div></button>
         <button class="docbtn" data-doc="xlsx">${icon('excel')}<div><b>Excel で書き出す</b><span>金額は Excel の式なので、Excel でも検算できます</span></div></button>
         <button class="docbtn" data-doc="csv">${icon('down')}<div><b>CSV で書き出す</b><span>ほかのソフトに取り込む時に</span></div></button>
         <a class="docbtn" href="#/settings">${icon('user')}<div><b>会社情報・振込先</b><span>${state.company.name ? esc(state.company.name) : 'まだ入っていません'}</span></div></a>
@@ -47,6 +52,19 @@ export function docsStep({ p, body, refresh }) {
     const d = e.target.closest('[data-doc]');
     if (d) {
       const k = d.dataset.doc;
+      if (k === 'board') {
+        const names = new Map(masterItems().map(item => [item.id, item.name]));
+        const counts = new Map();
+        for (const fixture of p.drawing?.fixtures || []) {
+          if (fixture.t === 'other' || !FIX_NAMES[fixture.t]) continue;
+          counts.set(fixture.t, (counts.get(fixture.t) || 0) + 1);
+        }
+        const finOf = room => Object.fromEntries(Object.entries(currentFin(p, room.id)).map(([key, id]) =>
+          [key, names.get(id) || '']));
+        return printDoc(boardHtml(p, opts(), { finOf,
+          fixCounts: [...counts].map(([type, n]) => ({ name: FIX_NAMES[type], n })) }));
+      }
+      if (k === 'pdfCompare') return openPdfCompare();
       if (k === 'estimate') return issueEstimate(p, draw);
       if (k === 'invoice') return printDoc(invoiceHtml(p));
       if (k === 'breakdown') return printDoc(breakdownHtml(p));

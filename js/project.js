@@ -1,3 +1,4 @@
+import { openPdfCompare, openRollLayout, openWallSet } from './field-tools.js';
 import { fixtureLabelAt, openingReview, roomAtUnpickedPoint } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
 import { state, registerView, setTop, go, touch, opts, findProject, masterItems, categories, removeProject, restoreProject, newProject, flush, trackUndo, paintUndo, stepUndo, rebaseUndo, resetUndo } from './app.js';
@@ -270,7 +271,7 @@ function drawingCard(p) {
       <div class="sub" style="margin:0">区画 ${d.plan.faces.length} 個${planCH(d.plan) ? `・図面の天井高 ${planCH(d.plan)}m` : ''}。区画をタップして選び、下のボタンで部屋にしてください。</div></div>
       ${d.fixtures ? `<button class="btn sm primary" data-act="open3d">${icon('cube')}3Dで見る</button>` : ''}
       ${d.sketch ? `<button class="btn sm" data-act="sketch">${icon('grid')}間取りを直す</button>` : ''}
-      <button class="btn sm" data-act="cadOut">${icon('down')}JWW・DXF</button>
+      <button class="btn sm" data-act="pdfCompare">改訂図を比較</button><button class="btn sm" data-act="cadOut">${icon('down')}JWW・DXF</button>
       <label class="btn sm" style="cursor:pointer">${icon('up')}読み直す<input type="file" id="dwgFile" accept="${DWG_ACCEPT}" hidden></label>
       <button class="btn sm ghost danger" data-act="dwgClear">${icon('trash')}図面を消す</button></div>
     <div id="dwgEdit" class="${dwgFs ? 'dwg-fs' : ''}"><div class="dwg-fs-head"><b class="small" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name || '図面')}</b><button class="btn sm" data-act="dwgFs">${icon('shrink')}全画面をやめる</button></div>
@@ -1346,6 +1347,7 @@ function stepRooms(ctx) {
     const da = e.target.closest('[data-act]');
     if (da && !da.closest('[data-room]')) {
       const a = da.dataset.act;
+      if (a === 'pdfCompare') return openPdfCompare();
       if (a === 'fixLines') return fixLinesDialog(p, () => {});
       if (a === 'r2name') { const v = (((p.drawing.analysis || {}).title || {}).project || [])[0]; if (v) { p.name = v; touch(p); refresh(); toast(`案件の名前を「${v}」にしました`); } return; }
       if (a === 'measClear') { meas.pts = []; meas.redo = []; paintSel(); return; }
@@ -1631,7 +1633,7 @@ function stepLines(ctx) {
   const { p, body, refresh } = ctx;
   const draw = () => {
     body.innerHTML = `
-      <div class="addbar" style="margin-bottom:12px"><button class="btn primary" data-act="pick">${icon('list')}一覧から選ぶ</button><button class="btn" data-act="free">${icon('plus')}自由に入れる</button>
+      <div class="addbar" style="margin-bottom:12px"><button class="btn primary" data-act="pick">${icon('list')}一覧から選ぶ</button><button class="btn" data-act="free">${icon('plus')}自由に入れる</button><button class="btn" data-act="workSet">${icon('layers')}工事セット</button><button class="btn" data-act="rollLayout">床材の割付</button>
         <span class="spacer"></span><span class="pill">行 <b data-out="linecount"></b></span><span class="pill acc">小計 <b data-out="subtotal"></b></span></div>
       <div class="lines">${p.lines.map(l => lineCard(l, p.rooms, p.lines)).join('') || `<div class="card empty"><b>まだ工事の品目がありません</b>「一覧から選ぶ」で、床・壁・天井の仕上げや解体などを選んでください。</div>`}</div>
       ${p.lines.length > 3 ? `<div class="addbar" style="margin-top:12px"><button class="btn primary" data-act="pick">${icon('list')}一覧から選ぶ</button><button class="btn" data-act="free">${icon('plus')}自由に入れる</button></div>` : ''}`;
@@ -1681,6 +1683,18 @@ function stepLines(ctx) {
     }
     const a = e.target.closest('[data-act]'); if (!a) return;
     if (a.dataset.act === 'pick') return openPicker(p, draw);
+    if (a.dataset.act === 'rollLayout') return openRollLayout(p.rooms.length === 1 && p.rooms[0].shape !== 'free' ? p.rooms[0] : null);
+    if (a.dataset.act === 'workSet') return openWallSet(p, masterItems(), {
+      makeLine: (item, rooms) => ({ ...masterLine(item), basis: { measure: 'wall', rooms }, qty: '' }),
+      quantity: line => lineQty(line, p.rooms, opts(), p.lines),
+      apply: lines => {
+        lines.forEach(line => { line.id = uid('l'); });
+        p.lines.push(...lines);
+        syncWaste(p);
+        touch(p); draw();
+        toast(`壁クロス貼替の明細を ${lines.length} 行追加しました`);
+      }
+    });
     if (a.dataset.act === 'free') {
       p.lines.push({ id: uid('l'), name: '', spec: '', unit: '式', kind: 'other', qty: 1, price: '', cost: '', loss: '', sheet: 0, basis: null, cat: '' });
       touch(p); draw();
@@ -1726,6 +1740,11 @@ function pickRooms(p, l) {
   });
 }
 
+function masterLine(item) {
+  return { itemId: item.id, name: item.name, spec: item.spec || '', unit: item.unit, kind: item.kind || 'mat',
+    price: item.price || '', cost: '', loss: '', sheet: item.sheet || 0, cat: item.custom ? 'custom' : item.cat };
+}
+
 export function openPicker(p, after) {
   const items = masterItems();
   const cats = categories();
@@ -1752,7 +1771,7 @@ export function openPicker(p, after) {
     const b = e.target.closest('.pick'); if (!b) return;
     const it = items.find(i => i.id === b.dataset.id); if (!it) return;
     const auto = it.measure && it.measure !== 'manual';
-    const line = { id: uid('l'), itemId: it.id, name: it.name, spec: it.spec || '', unit: it.unit, kind: it.kind || 'mat', price: it.price || '', cost: '', loss: '', sheet: it.sheet || 0, cat: it.custom ? 'custom' : it.cat, qty: auto ? '' : 1, basis: auto ? { measure: it.measure, rooms: 'all' } : null };
+    const line = { id: uid('l'), ...masterLine(it), qty: auto ? '' : 1, basis: auto ? { measure: it.measure, rooms: 'all' } : null };
     if (it.pipe) {
       const sys = sysOptions(it.pipe)[0];
       Object.assign(line, { pipe: { ...it.pipe }, applyLoss: true, loss: PIPE_LOSS, qty: '', pipeSet: { sys, many: 1, hoon: sys === 'h' } });
