@@ -1,0 +1,60 @@
+name: KAKU FIELD IPA
+on:
+  push:
+    branches: [codex/takeoff-assist]
+    paths: ['.github/workflows/ipa.yml', 'ios/**', 'index.html', 'js/**', 'css/**', 'vendor/**', 'old/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Package web resources
+        run: |
+          mkdir -p ios/Resources/web
+          cp -R index.html css js vendor old manifest.json icon-192.png icon-512.png ios/Resources/web/
+          npm exec --yes --package=esbuild@0.25.12 -- esbuild js/main.js --bundle --format=iife --target=safari15.4 --define:import.meta.url=kakuScriptURL --banner:js='var kakuScriptURL = new URL("./js/main.js", document.baseURI).href;' --outfile="$RUNNER_TEMP/kaku-startup.js"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          root = Path('ios/Resources/web')
+          index = root / 'index.html'
+          html = index.read_text()
+          for name in ('app', 'field'):
+              link = f'<link rel="stylesheet" href="./css/{name}.css">'
+              assert link in html
+              html = html.replace(link, '<style>\n' + (root / f'css/{name}.css').read_text() + '\n</style>')
+          entry = '<script id="kaku-main" type="module" src="./js/main.js"></script>'
+          assert entry in html
+          script = (Path(os.environ['RUNNER_TEMP']) / 'kaku-startup.js').read_text()
+          assert '</script' not in script.lower()
+          index.write_text(html.replace(entry, '<script id="kaku-main">\n' + script + '\n</script>'))
+          PY
+      - name: Build unsigned IPA
+        run: |
+          brew install xcodegen
+          cd ios
+          xcodegen generate
+          xcodebuild -project Kaku.xcodeproj -scheme Kaku -configuration Release -sdk iphoneos -derivedDataPath "$RUNNER_TEMP/kaku-build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          app="$RUNNER_TEMP/kaku-build/Build/Products/Release-iphoneos/Kaku.app"
+          test -f "$app/web/index.html"
+          test -f "$app/web/old/index.html"
+          test -f "$app/web/vendor/three/three.module.min.js"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = com.katsu.kakufield
+          mkdir Payload
+          cp -R "$app" Payload/
+          zip -qr ../KAKU-Field.ipa Payload
+          unzip -tq ../KAKU-Field.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KAKU-Field-IPA
+          path: KAKU-Field.ipa
+          if-no-files-found: error
