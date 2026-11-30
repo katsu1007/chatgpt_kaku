@@ -114,3 +114,25 @@ export function multiSheetFaceMarks(faces, sheets) {
   }
   return marks;
 }
+
+export function dimensionFaceMarks(faces, texts = [], fixtures = [], doors = []) {
+  const labels = texts.filter(label => Number.isFinite(label.x) && Number.isFinite(label.y))
+    .map(label => ({ ...label, t: String(label.t || '').normalize('NFKC').trim() }));
+  const marks = {};
+  for (const face of faces) {
+    if (face.hand || face.name || !face.poly || face.poly.length < 3 || !(face.area > 0 && face.area <= 1.8)) continue;
+    const xs = face.poly.map(point => point[0]), ys = face.poly.map(point => point[1]);
+    const left = Math.min(...xs), right = Math.max(...xs), bottom = Math.min(...ys), top = Math.max(...ys);
+    const short = Math.min(right - left, top - bottom), long = Math.max(right - left, top - bottom);
+    if (!(short > 0 && short <= 0.65 && long >= short * 2.5)) continue;
+    const near = (x, y, margin = 0) => x >= left - margin && x <= right + margin &&
+      y >= bottom - margin && y <= top + margin;
+    if (!labels.some(label => /^(?:\d{2,5}|\d{1,2},\d{3})$/.test(label.t) && near(label.x, label.y, 0.35))) continue;
+    if (labels.some(label => /[\p{L}]/u.test(label.t) && near(label.x, label.y)) ||
+        fixtures.some(fixture => fixture.b?.length === 4 && fixture.t !== 'other' &&
+          near((fixture.b[0] + fixture.b[2]) / 2, (fixture.b[1] + fixture.b[3]) / 2, 0.1)) ||
+        doors.some(door => door.c?.length >= 2 && near(door.c[0], door.c[1], 0.2))) continue;
+    marks[face.i] = { s: 'hold', type: 'dimension', why: '寸法の数字が近い細長い区画です。部屋か確認してください' };
+  }
+  return marks;
+}

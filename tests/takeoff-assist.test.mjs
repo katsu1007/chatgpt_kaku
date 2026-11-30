@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { roomGeom } from '../js/calc.js';
-import { fixtureLabelAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from '../js/takeoff-assist.js';
+import { dimensionFaceMarks, fixtureLabelAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from '../js/takeoff-assist.js';
 
 test('room rescue accepts connected sides and leaves gaps and wall taps unresolved', () => {
   const sides = [[0, 0, 2, 0], [2.02, 0, 4, 0], [4, 0, 4, 3], [4, 3, 0, 3], [0, 3, 0, 0]];
@@ -37,4 +37,14 @@ test('three drawing frames exclude full frames, between-sheet and cross-sheet fa
     face(5, 13, 2, 16, 5), face(6, 25, 2, 29, 5), face(7, 11, 1, 12, 5, true)];
   assert.deepEqual(Object.keys(multiSheetFaceMarks(faces, sheets)), ['2', '3', '4']);
   assert.deepEqual(multiSheetFaceMarks(faces, sheets.slice(0, 1)), {});
+});
+
+test('dimension review protects narrow faces with room, fixture or door evidence', () => {
+  const face = { i: 12, area: 1, poly: [[0, 0], [0.5, 0], [0.5, 2], [0, 2]] };
+  const labels = [{ t: '1,382', x: 0.2, y: 1.5 }];
+  assert.equal(dimensionFaceMarks([face], labels)[12].type, 'dimension');
+  assert.deepEqual(dimensionFaceMarks([face], []), {});
+  assert.deepEqual(dimensionFaceMarks([{ ...face, name: 'PS' }], labels), {});
+  assert.deepEqual(dimensionFaceMarks([face], labels, [{ t: 'toilet', b: [0, 0, 0.4, 0.5] }]), {});
+  assert.deepEqual(dimensionFaceMarks([face], labels, [], [{ c: [0.4, 0.1] }]), {});
 });
