@@ -35,9 +35,27 @@ function open() {
       if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
     };
-    rq.onsuccess = () => resolve(rq.result);
-    rq.onerror = () => { if (NATIVE) { memDB(); resolve(null); return; } reject(new Error('保存場所を開けませんでした：' + (rq.error && rq.error.message))); };
-    rq.onblocked = () => reject(new Error('別のタブでKAKUが開いています。ほかのタブを閉じてください。'));
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      reject(new Error('端末内の保存データを開く処理が時間切れになりました。'));
+    }, 6500);
+    rq.onsuccess = () => {
+      clearTimeout(timer);
+      if (expired) rq.result.close();
+      else resolve(rq.result);
+    };
+    rq.onerror = () => {
+      clearTimeout(timer);
+      if (expired) return;
+      if (NATIVE) { memDB(); resolve(null); return; }
+      reject(new Error('保存場所を開けませんでした：' + (rq.error && rq.error.message)));
+    };
+    rq.onblocked = () => {
+      clearTimeout(timer);
+      expired = true;
+      reject(new Error('別のタブでKAKUが開いています。ほかのタブを閉じてください。'));
+    };
   }).then(db => {
     /* ほかのタブが新しい版の保存場所を開こうとした時・閉じられた時は、次の保存で開き直す */
     if (db) { db.onversionchange = () => { try { db.close(); } catch (e) {} dbp = null; }; db.onclose = () => { dbp = null; }; }

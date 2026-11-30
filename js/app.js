@@ -47,7 +47,12 @@ export function touch(p) {
 /* 保存は1つずつ順に（前の書き込みが終わる前に次を始めない）。ほかのタブで同じ案件が新しくなっていたら上書きしない */
 const known = store.known;   // 案件 id → この画面が最後に読んだ・書いた時の updatedAt（store.js が覚える）
 let inflight = Promise.resolve(), retryT = null;
-const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('kaku-generation') : null;
+let bc = null;
+try {
+  if (typeof BroadcastChannel !== 'undefined') bc = new BroadcastChannel('kaku-generation');
+} catch (error) {
+  console.warn('タブ間の通知を開始できませんでした', error);
+}
 export function flush() { inflight = inflight.then(flush0, flush0); return inflight; }
 async function flush0() {
   clearTimeout(saveTimer);

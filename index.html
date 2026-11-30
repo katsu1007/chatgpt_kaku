@@ -30,6 +30,37 @@
 <nav class="bottom" id="bottom"></nav>
 <div id="print"></div>
 <noscript>KAKU FIELD を使うには JavaScript を有効にしてください。</noscript>
-<script type="module" src="./js/main.js"></script>
+<script>
+  (function () {
+    var view = document.getElementById('view');
+    var placeholder = view.firstElementChild;
+    var reported = false;
+    function report(message) {
+      if (reported || !view.contains(placeholder)) return;
+      reported = true;
+      placeholder.textContent = message;
+      var retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn';
+      retry.textContent = '読み込み直す';
+      retry.onclick = function () {
+        var url = new URL(location.href);
+        url.searchParams.set('retry', String(Date.now()));
+        location.replace(url.href);
+      };
+      placeholder.appendChild(document.createElement('br'));
+      placeholder.appendChild(retry);
+    }
+    window.addEventListener('error', function (event) {
+      if ((event.target && event.target.id === 'kaku-main') || event instanceof ErrorEvent) {
+        report('KAKU FIELDの読み込みでエラーが起きました。');
+      }
+    }, true);
+    window.setTimeout(function () {
+      report('KAKU FIELDの起動に時間がかかっています。');
+    }, 10000);
+  }());
+</script>
+<script id="kaku-main" type="module" src="./js/main.js"></script>
 </body>
 </html>
