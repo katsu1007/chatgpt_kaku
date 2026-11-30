@@ -80,3 +80,37 @@ export function openingReview(room) {
   const width = gaps.reduce((total, run) => total + Number(run.len), 0);
   return { count: gaps.length, width, suspicious: room.perim > 0 && width >= room.perim * 0.3 };
 }
+
+function containsBox(outer, inner, tolerance = 0) {
+  return outer[0] - tolerance <= inner[0] && outer[1] - tolerance <= inner[1] &&
+    outer[2] + tolerance >= inner[2] && outer[3] + tolerance >= inner[3];
+}
+
+export function multiSheetFaceMarks(faces, sheets) {
+  const plans = sheets.filter(sheet => sheet.kind !== 'table' &&
+    sheet.box?.length === 4 && sheet.box.every(Number.isFinite));
+  const separated = plans.some(({ box: a }, i) => plans.slice(i + 1).some(({ box: b }) =>
+    Math.min(a[2], b[2]) - Math.max(a[0], b[0]) <= 0.05 ||
+    Math.min(a[3], b[3]) - Math.max(a[1], b[1]) <= 0.05));
+  if (!separated) return {};
+
+  const marks = {};
+  for (const face of faces) {
+    if (face.hand || !face.poly || face.poly.length < 3) continue;
+    const bounds = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [x, y] of face.poly) {
+      bounds[0] = Math.min(bounds[0], x);
+      bounds[1] = Math.min(bounds[1], y);
+      bounds[2] = Math.max(bounds[2], x);
+      bounds[3] = Math.max(bounds[3], y);
+    }
+    if (!bounds.every(Number.isFinite)) continue;
+    const matches = plans.filter(sheet => containsBox(sheet.box, bounds, 0.15));
+    const wholeSheets = plans.filter(sheet => containsBox(bounds, sheet.box, 0.15));
+    if (!matches.length || wholeSheets.length) {
+      marks[face.i] = { s: 'out', type: 'sheet-boundary', hide: true,
+        why: wholeSheets.length ? '図全体を囲む外枠です' : '図の外側、または複数の図にまたがる範囲です' };
+    }
+  }
+  return marks;
+}

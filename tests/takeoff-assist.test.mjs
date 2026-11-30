@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { roomGeom } from '../js/calc.js';
-import { fixtureLabelAt, openingReview, roomAtUnpickedPoint } from '../js/takeoff-assist.js';
+import { fixtureLabelAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from '../js/takeoff-assist.js';
 
 test('room rescue accepts connected sides and leaves gaps and wall taps unresolved', () => {
   const sides = [[0, 0, 2, 0], [2.02, 0, 4, 0], [4, 0, 4, 3], [4, 3, 0, 3], [0, 3, 0, 0]];
@@ -26,4 +26,15 @@ test('opening review preserves existing estimates and confirmed doors on opt-out
   const gapsOnly = { ...room, openRuns: [room.openRuns[1]], doorlessOpenOff: true };
   assert.equal(roomGeom(gapsOnly).wall, 60);
   assert.equal(roomGeom(gapsOnly).openAuto, null);
+});
+
+test('three drawing frames exclude full frames, between-sheet and cross-sheet faces', () => {
+  const face = (i, x0, y0, x1, y1, hand = false) =>
+    ({ i, hand, poly: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+  const sheets = [0, 12, 24].map(x => ({ box: [x, 0, x + 10, 8] }));
+  const faces = [face(1, 2, 2, 5, 5), face(2, 0, 0, 10, 8),
+    face(3, 10.5, 1, 11.5, 5), face(4, 9, 1, 14, 5),
+    face(5, 13, 2, 16, 5), face(6, 25, 2, 29, 5), face(7, 11, 1, 12, 5, true)];
+  assert.deepEqual(Object.keys(multiSheetFaceMarks(faces, sheets)), ['2', '3', '4']);
+  assert.deepEqual(multiSheetFaceMarks(faces, sheets.slice(0, 1)), {});
 });
