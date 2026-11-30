@@ -1,3 +1,4 @@
+import { fixtureLabelAt, openingReview, roomAtUnpickedPoint } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
 import { state, registerView, setTop, go, touch, opts, findProject, masterItems, categories, removeProject, restoreProject, newProject, flush, trackUndo, paintUndo, stepUndo, rebaseUndo, resetUndo } from './app.js';
 import { roomGeom, lineQty, netQty, totals, check, MEASURES, KINDS, isRoomBased, hatsuCalc, hatsuItem, cutItem, ZANDO_F, wallGroup, lineBasis, okState, okMark, hasCode, missingWaste, isDemoArea, wasteRows } from './calc.js';
@@ -230,6 +231,7 @@ function roomCard(r, i, p) {
         <button class="iconbtn" data-act="delWin" data-wi="${wi}" aria-label="この窓を消す">${icon('x')}</button></div>`).join('')}
         <div><button class="btn sm" data-act="addWin">${icon('plus')}窓を足す</button></div></div>
     </details>
+    ${openingReviewRow(r)}
     ${(r.openRuns || []).length ? `<label class="row small muted" style="gap:8px;margin-top:10px"><input type="checkbox" data-open-toggle ${r.openOff ? '' : 'checked'} style="width:20px;height:20px">図面で見つけたドア・開口を壁の面積から引く（引く時は、上の「ドア」の数は使いません）</label>` : ''}
     <div class="chips" data-out="room:${r.id}"></div>
   </div>`;
@@ -247,6 +249,14 @@ let dwgFs = false;
 /* 図面の作業の状態（モード・照明の道具・拡大）。上の矢印（案件全体の元に戻す・やり直す）は画面を作り直すので、
  * 作り直した後も同じモード・同じ拡大のまま続けられるように、作り直す前の状態をここから読む（かつ「照明で戻す・進むを押すと全体に戻る」） */
 let workNow = null;
+function openingReviewRow(room) {
+  const review = openingReview(room);
+  if (!review.count) return '';
+  return `<label class="row small muted" style="gap:8px;margin-top:8px">
+    <input type="checkbox" data-gap-review ${room.doorlessOpenOff ? 'checked' : ''} ${room.openOff ? 'disabled' : ''}>
+    扉のない開口 ${review.count}件（計 ${fmt(review.width, 2)}m）を控除から外す${review.suspicious ? '・要確認（周長の30%以上）' : ''}
+  </label>`;
+}
 function drawingCard(p) {
   const d = p.drawing;
   if (!d || !d.plan) return `<div class="card" style="margin-bottom:14px"><div class="row"><div style="flex:1;min-width:220px"><h2>図面から部屋を作る</h2>
@@ -264,7 +274,7 @@ function drawingCard(p) {
       <label class="btn sm" style="cursor:pointer">${icon('up')}読み直す<input type="file" id="dwgFile" accept="${DWG_ACCEPT}" hidden></label>
       <button class="btn sm ghost danger" data-act="dwgClear">${icon('trash')}図面を消す</button></div>
     <div id="dwgEdit" class="${dwgFs ? 'dwg-fs' : ''}"><div class="dwg-fs-head"><b class="small" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name || '図面')}</b><button class="btn sm" data-act="dwgFs">${icon('shrink')}全画面をやめる</button></div>
-    <div class="seg" id="dwgMode" style="margin-bottom:8px"><button data-mode="room">部屋を作る</button><button data-mode="fix">器具を直す</button><button data-mode="wall">壁の解体・仕上げ</button><button data-mode="cut">カッター</button><button data-mode="light">照明・配線</button><button data-mode="place">器具を置く</button><button data-mode="meas">測る</button></div>
+    <div class="seg" id="dwgMode" style="margin-bottom:8px"><button data-mode="room">部屋を作る</button><button data-mode="rescue">区画を探し直す</button><button data-mode="fix">器具を直す</button><button data-mode="wall">壁の解体・仕上げ</button><button data-mode="cut">カッター</button><button data-mode="light">照明・配線</button><button data-mode="place">器具を置く</button><button data-mode="meas">測る</button></div>
     ${oldReadRow(d)}${sheetRow(d)}<div id="dwgView"></div>${sheetNotes(d)}${titleRow(p)}
     <div class="addbar" style="margin-top:10px" id="dwgBar"></div></div>
     <div id="dwgDemo"></div>
@@ -753,6 +763,7 @@ function stepRooms(ctx) {
         <div class="chips">${`<span class="chip">はつり <b>${c.a}</b>㎡</span>` + (c.cut ? `<span class="chip">カッター <b>${c.cut}</b>m</span>` : '') + `<span class="chip">ガラ <b>${c.gara}</b>m³</span>` + (c.dig ? `<span class="chip">掘削 <b>${c.dig}</b>m³</span><span class="chip">残土 <b>${c.zando}</b>m³</span>` : '') + (c.back ? `<span class="chip">埋め戻し <b>${c.back}</b>m³</span>` : '')}</div></div>`; }).join('')}
       <div class="small muted">ここで入れた分は、③工事の明細に自動で入ります（変えると明細も変わります）。</div></div>`;
   };
+  let rescuePreview = null;
   const paintSel = () => {
     if (!p.drawing || !p.drawing.plan) return;
     $$('#dwgMode button', body).forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
@@ -761,7 +772,9 @@ function stepRooms(ctx) {
     if (mode === 'room' && sel.size) { const key = [...sel].sort((a, b) => a - b).join(','); if (key !== selGeoKey) { selGeoKey = key; selGeo = geoOf(withJoined([...sel])); }
       if (selGeo && selGeo.holes && holesOn) { const cs = selGeo.holes.cs; selHoles = `<path d="${selGeo.holes.runs.map(q => `M${q[0]} ${-(q[2] + cs)}H${q[1]}V${-q[2]}H${q[0]}Z`).join('')}" fill="var(--accent)" fill-opacity=".35" stroke="none" pointer-events="none"/>`; } }
     else { selGeoKey = ''; selGeo = null; }
-    if (view) { view.paint(); view.overlay(selHoles + sheetOverlay(p.drawing, view.lw, allTexts()) + demoOverlay() + placeOverlay() + (mode === 'meas' || addAt ? measOverlay() : '')); }
+    const rescueOutline = mode === 'rescue' && rescuePreview && view
+      ? `<polygon points="${rescuePreview.map(([x, y]) => `${x},${-y}`).join(' ')}" fill="var(--accent)" fill-opacity=".16" stroke="var(--accent)" stroke-width="${view.lw * 4}" pointer-events="none"/>` : '';
+    if (view) { view.paint(); view.overlay(selHoles + rescueOutline + sheetOverlay(p.drawing, view.lw, allTexts()) + demoOverlay() + placeOverlay() + (mode === 'meas' || addAt ? measOverlay() : '')); }
     const demoBox = body.querySelector('#dwgDemo'); if (demoBox) demoBox.innerHTML = demoList();
     const fxBox = body.querySelector('#dwgFix'); if (fxBox) fxBox.innerHTML = fixSummary(p.drawing);
     if (mode !== 'room') {
@@ -853,8 +866,11 @@ function stepRooms(ctx) {
           ${P.length > 1 ? `<span class="pill acc" style="font-size:15px">長さ ${last.toFixed(3)} m</span>${meas.cont && P.length > 2 ? `<span class="pill info" style="font-size:15px">合計 ${total.toFixed(3)} m</span><span class="pill ok" style="font-size:15px">囲んだ広さ ${polyArea(P).toFixed(2)} ㎡</span><button class="btn sm primary" data-act="measFace" title="壁の線で囲まれていない部屋（広い事務室・つながった部屋など）を、タップした角で囲んで区画にします">${icon('plus')}この形を区画にする</button>` : ''}` : ''}
           <span class="spacer"></span><label class="row small muted" style="gap:6px"><input type="checkbox" data-meas-cont ${meas.cont ? 'checked' : ''} style="width:20px;height:20px">続けて測る（合計・囲んだ広さを出す。区画にもできます）</label>
           <button class="btn sm" data-act="measBack" title="最後に打った点だけ消します" ${P.length ? '' : 'disabled'}>${icon('undo')}1つ戻す</button><button class="btn sm" data-act="measFwd" title="「1つ戻す」で消した点を戻します" ${meas.redo.length ? '' : 'disabled'}>${icon('redo')}1つ進む</button><button class="btn sm" data-act="measClear">全部やり直す</button>`;
+      } else if (mode === 'rescue') {
+        bar.innerHTML = '<span class="small muted">拾えなかった部屋の内側をタップしてください。縦横の線で囲まれた四角形の候補を探します。</span>';
       } else {
         const fx = fxList();
+        const hint = addAt ? fixtureLabelAt(p.drawing.src2?.texts || [], fx, ...addAt) : null;
         const x = fx[fsel];
         const types = Object.entries(FIX_NAMES);
         bar.innerHTML = x ? `<b class="small">選んだ器具</b>
@@ -862,8 +878,8 @@ function stepRooms(ctx) {
             <label class="row small muted" style="gap:6px">壁側<select class="in" data-fx="back" style="width:auto;min-height:40px"><option value="">—</option>${BACKS.map(([k, n]) => `<option value="${k}" ${x.back === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
             ${(x.t === 'toilet' || x.t === 'counter') ? `<button class="btn sm" data-act="fxFlip">コンセントを反対側へ${x.flip ? '（反対側にしています）' : ''}</button>` : ''}
             <button class="btn sm danger" data-act="fxDel">${icon('trash')}消す</button><button class="btn sm ghost" data-act="fxDone">選ぶのをやめる</button>`
-          : addAt ? `<b class="small">ここに器具を足す</b>
-            <select class="in" id="fxNewT" style="width:auto;min-height:40px">${types.filter(([k]) => FIX_SIZE[k]).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select>
+          : addAt ? `<b class="small">ここに器具を足す</b>${hint ? `<span class="small muted">近くの注記：${esc(hint.name)}。図形と位置を確認してください。</span>` : ''}
+            <select class="in" id="fxNewT" style="width:auto;min-height:40px">${types.filter(([k]) => FIX_SIZE[k]).map(([k, n]) => `<option value="${k}" ${hint?.type === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
             <label class="row small muted" style="gap:6px">壁側<select class="in" id="fxNewB" style="width:auto;min-height:40px">${BACKS.map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select></label>
             <button class="btn sm primary" data-act="fxAdd">${icon('plus')}足す</button>${p.drawing.plan.faces.some(f => pip(addAt[0], addAt[1], f.poly)) ? `<button class="btn sm" data-act="fxVirtual">この区画をトイレにする</button>` : ''}<button class="btn sm ghost" data-act="fxDone">やめる</button>
             <span class="small muted" style="width:100%">「この区画をトイレにする」：便器が描いていないトイレに、扉の反対側の壁へ便器を置きます。</span>`
@@ -967,6 +983,18 @@ function stepRooms(ctx) {
     syncDemoLines(p); touch(p); draw(); toast(`${plan.faces.length} 部屋の間取りを図面にしました`);
     return true;
   } });
+  function addManualFace(points, rescued = false) {
+    const P = points.map(q => [r3(q[0]), r3(q[1])]); if (P.length < 3) return;
+    const area = r3(polyArea(P)); if (!(area > 0.05)) { toast('囲んだ広さが小さすぎます。角を3つ以上、ぐるっと一周するようにタップしてください', { bad: true }); return; }
+    const peri = r3(P.reduce((s, q, k) => { const n = P[(k + 1) % P.length]; return s + Math.hypot(n[0] - q[0], n[1] - q[1]); }, 0));
+    const old = p.drawing.plan, i = Math.max(-1, ...old.faces.map(f => f.i)) + 1, no = Math.max(0, ...old.faces.map(f => f.no || 0)) + 1;
+    const face = { i, no, name: '', area, peri, ch: 0, poly: P, cx: r3(P.reduce((s, q) => s + q[0], 0) / P.length), cy: r3(P.reduce((s, q) => s + q[1], 0) / P.length), hand: true, ...(rescued ? { rescued: true } : {}) };
+    p.drawing.plan = { ...old, faces: [...old.faces, face] };
+    meas.pts = []; meas.redo = []; mode = 'room'; sel.clear(); sel.add(i);
+    touch(p); resetUndo(p); draw();   // 区画を足すと図面の線（plan）が変わる。plan は元に戻すの控えに写していないので、ここが境目
+    toast(`区画${no}（${fmt(area, 2)}㎡・周り ${fmt(peri, 2)}m）を足しました。選んであるので、そのまま「終了：1部屋にする」で部屋にできます（区画を足す前には「元に戻す」で戻せません）`, { ms: 6000 });
+    return;
+  }
   const makeRooms = each => {
     const plan = p.drawing.plan;
     const ids = [...sel];
@@ -1040,7 +1068,27 @@ function stepRooms(ctx) {
         onDragStart: (x, y, sc) => dragStart(x, y, sc),
         /* 虫めがねの吸い付き：測る・カッター・壁の範囲・照明の置き場所で、線の端や線の上に吸い付く */
         snap: (x, y, sc) => (mode === 'meas' || mode === 'cut' || (mode === 'wall' && wway === 'range')) ? snapPt(p.drawing.plan, x, y, sc * 40) : [x, y],
-        onPoint: (x, y, sc, lp) => {
+        onPoint: async (x, y, sc, lp) => {
+          if (mode === 'rescue') {
+            if (rescuePreview) return;
+            const drawing = p.drawing;
+            const plan = drawing.plan;
+            if (plan.faces.some(face => face.poly?.length && pip(x, y, face.poly))) {
+              toast('ここには区画があります。「部屋を作る」で選んでください'); return;
+            }
+            const points = roomAtUnpickedPoint(plan.segs || [], x, y);
+            if (!points) { toast('四辺がつながる候補がありません。「測る」で部屋の角を指定できます'); return; }
+            const width = points[1][0] - points[0][0], height = points[3][1] - points[0][1];
+            rescuePreview = points;
+            paintSel();
+            const accepted = await ask('区画候補を追加しますか？',
+              `${fmt(width, 2)}m × ${fmt(height, 2)}m、床 ${fmt(width * height, 2)}㎡。四辺が実際の壁か、既存の区画と重ならないか確認してください。開口は部屋を作った後に確認してください。`, { ok: '候補を追加' });
+            rescuePreview = null;
+            if (p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
+            if (accepted) addManualFace(points, true);
+            else paintSel();
+            return;
+          }
           const snapAt = (t) => lp ? [x, y] : snapPt(p.drawing.plan, x, y, t);
           if (mode === 'fix') {
             const k = fxList().findIndex(f => x >= f.b[0] - 0.03 && x <= f.b[2] + 0.03 && y >= f.b[1] - 0.03 && y <= f.b[3] + 0.03);
@@ -1303,20 +1351,7 @@ function stepRooms(ctx) {
       if (a === 'measClear') { meas.pts = []; meas.redo = []; paintSel(); return; }
       if (a === 'measBack') { const q = meas.pts.pop(); if (q) meas.redo.push(q); paintSel(); return; }
       if (a === 'measFwd') { const q = meas.redo.pop(); if (q) meas.pts.push(q); paintSel(); return; }   // 「1つ戻す」で消した点を1つ戻す（かつ「一つ進むボタンもよろしく」）
-      if (a === 'measFace') {
-        /* 壁の線で囲まれていなくて区画として拾えなかった部屋を、タップした角で囲んで区画にする（読み取りは変えない。図面に区画を1つ足すだけ）。
-         * 図面の中身（plan）は「元に戻す」が同じ物を指しているので、書き換えずに新しい入れ物に替える */
-        const P = meas.pts.map(q => [r3(q[0]), r3(q[1])]); if (P.length < 3) return;
-        const area = r3(polyArea(P)); if (!(area > 0.05)) { toast('囲んだ広さが小さすぎます。角を3つ以上、ぐるっと一周するようにタップしてください', { bad: true }); return; }
-        const peri = r3(P.reduce((s, q, k) => { const n = P[(k + 1) % P.length]; return s + Math.hypot(n[0] - q[0], n[1] - q[1]); }, 0));
-        const old = p.drawing.plan, i = Math.max(-1, ...old.faces.map(f => f.i)) + 1, no = Math.max(0, ...old.faces.map(f => f.no || 0)) + 1;
-        const face = { i, no, name: '', area, peri, ch: 0, poly: P, cx: r3(P.reduce((s, q) => s + q[0], 0) / P.length), cy: r3(P.reduce((s, q) => s + q[1], 0) / P.length), hand: true };
-        p.drawing.plan = { ...old, faces: [...old.faces, face] };
-        meas.pts = []; meas.redo = []; mode = 'room'; sel.clear(); sel.add(i);
-        touch(p); resetUndo(p); draw();   // 区画を足すと図面の線（plan）が変わる。plan は元に戻すの控えに写していないので、ここが境目
-        toast(`区画${no}（${fmt(area, 2)}㎡・周り ${fmt(peri, 2)}m）を足しました。選んであるので、そのまま「終了：1部屋にする」で部屋にできます（区画を足す前には「元に戻す」で戻せません）`, { ms: 6000 });
-        return;
-      }
+      if (a === 'measFace') return addManualFace(meas.pts);
       if (a && a[0] === 'p' && /^p(Add|Del|DelItem|DelOne|Rot|SelNone|SelClear)$/.test(a)) {
         const d = p.drawing; d.places = d.places || [];
         const redo = () => { syncDemoLines(p); touch(p); paintSel(); }, was = d.places.slice(), undo = msg => toast(msg, { action: '元に戻す', onAction: () => { d.places = was; redo(); } });
@@ -1510,7 +1545,8 @@ function stepRooms(ctx) {
     }
     const card = e.target.closest('[data-room]'); if (!card) return;
     const r = p.rooms.find(x => x.id === card.dataset.room); if (!r) return;
-    if (e.target.matches('[data-open-toggle]')) { r.openOff = !e.target.checked; touch(p); refresh(); return; }
+    if (e.target.matches('[data-gap-review]')) { r.doorlessOpenOff = e.target.checked; touch(p); draw(); return; }
+    if (e.target.matches('[data-open-toggle]')) { r.openOff = !e.target.checked; touch(p); draw(); return; }
     const sh = e.target.closest('[data-shape]');
     if (sh) {
       r.shape = sh.dataset.shape;
