@@ -61,6 +61,27 @@ export function orderFaces(P) {
   P.faces = order;
 }
 
+// A vertex average can land outside a concave room. Find the center of
+// the widest interior horizontal interval instead.
+export function faceInteriorPoint(points) {
+  const ys = points.map(([, y]) => y);
+  const bottom = Math.min(...ys), top = Math.max(...ys);
+  let best = points[0], widest = 0;
+  for (let row = 1; row < 8; row++) {
+    const y = bottom + (top - bottom) * row / 8, xs = [];
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const a = points[i], b = points[j];
+      if ((a[1] > y) !== (b[1] > y)) xs.push(a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
+    }
+    xs.sort((a, b) => a - b);
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      const width = xs[i + 1] - xs[i];
+      if (width > widest) { widest = width; best = [(xs[i] + xs[i + 1]) / 2, y]; }
+    }
+  }
+  return best;
+}
+
 /* 図面に書いてある天井高（面積の一番広い天井高） */
 export function planCH(plan) {
   if (!plan || !plan.faces) return 0;

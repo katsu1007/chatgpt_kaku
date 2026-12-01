@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addRoomOutlines, checkDxfLines, graphRoomAt, linesInSheet, repairOfficeFaces, straightenDoorThresholds } from '../js/geometry-check.js';
 import { dxf } from '../js/cad.js';
+import { faceInteriorPoint } from '../js/drawing.js';
+import { pip } from '../js/lighting.js';
 
 const polygon = [[0,0],[4,0],[4,2],[2,2],[2,4],[0,4]];
 const closed = polygon.map((p,i) => [...p,...polygon[(i+1)%polygon.length]]);
@@ -94,4 +96,11 @@ test('office recovery uses the corresponding existing floor only when the target
   assert.equal(recover(plan, [sheets[0], { ...sheets[1], title: '2階改修' }]), plan);
   const changedWall = { ...plan, segs: segs.slice(0, 2) };
   assert.equal(recover(changedWall, sheets), changedWall);
+});
+
+test('the label anchor of a concave zone falls inside the selectable polygon', () => {
+  const corridor = [[0,0], [5,0], [5,5], [4,5], [4,1], [1,1], [1,5], [0,5]];
+  const center = corridor.reduce(([x,y], [a,b]) => [x+a/8, y+b/8], [0,0]);
+  assert.equal(pip(...center, corridor), false);
+  assert.equal(pip(...faceInteriorPoint(corridor), corridor), true);
 });

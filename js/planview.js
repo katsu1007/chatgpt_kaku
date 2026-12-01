@@ -1,3 +1,6 @@
+import { faceInteriorPoint } from './drawing.js';
+import { pip as pin } from './lighting.js';
+
 /* 図面の表示：線・区画を SVG で描く。指で動かす・2本指で拡大・ホイールで拡大。区画をタップすると onTap(区画番号) */
 const COLORS = ['#ff8a3d', '#3ccf8e', '#5ab7ff', '#f3c04f', '#c084fc', '#ff6b9a', '#8bd450', '#9aa7b8'];
 export const roomColor = n => COLORS[(n || 0) % COLORS.length];
@@ -84,6 +87,9 @@ export function planView(box, plan, opt = {}) {
   const fzOf = new Map();
   plan.faces.forEach(f => { let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity; f.poly.forEach(q => { if (q[0] < a) a = q[0]; if (q[0] > c) c = q[0]; if (q[1] < b) b = q[1]; if (q[1] > d) d = q[1]; });
     fzOf.set(f.i, Math.max(0.02, Math.min(fs, (c - a) / (2.4 + 0.62 * String(f.no ?? '').length), (d - b) / 2.6))); });
+  const labelAnchors = new Map(plan.faces.filter(face => face.poly.length >= 3).map(face => [
+    face.i, pin(face.cx, face.cy, face.poly) ? [face.cx, face.cy] : faceInteriorPoint(face.poly)
+  ]));
   let visT = 0;
   function vis() {
     cancelAnimationFrame(visT);
@@ -129,13 +135,15 @@ export function planView(box, plan, opt = {}) {
       const dim = !!opt.dtexts && txtOn() && !s && o == null, fz = (fzOf.get(f.i) || fs) * (dim ? 0.6 : 1), dz = dim ? ' data-cap="11" opacity=".55"' : '';
       const kind = m ? (m.s === 'join' ? 'まとめ済' : m.s === 'out' ? (m.type === 'frame' ? '図枠' : m.type === 'title' ? '表題欄' : m.type === 'sheet' ? '使わない図' : m.type === 'off' ? '区画ではない' : '表') : '？') : '';
       if (m && m.hide) return '';   // 表・表題欄・区画ではない所は、区画の字を出さない（図面の文字を下の dtexts で出す）
-      if (m) return `<text x="${f.cx}" y="${-f.cy}" font-size="${fz}" data-fz="${fz}"${dz} fill="${m.s === 'out' ? 'var(--faint)' : 'var(--warn)'}" font-weight="700" pointer-events="none">${kind}<tspan x="${f.cx}" dy="1.15em" font-weight="400" font-size="0.8em">区画${f.no}</tspan></text>`;
-      return `<text x="${f.cx}" y="${-f.cy}" font-size="${fz}" data-fz="${fz}"${dz} fill="${s ? 'var(--accent)' : o != null ? roomColor(o) : 'var(--muted)'}" font-weight="700" pointer-events="none">区画${f.no}<tspan x="${f.cx}" dy="1.15em" font-weight="400" font-size="0.8em">${(Math.round(f.area * 100) / 100)}㎡</tspan></text>`;
+      const [labelX, labelY] = labelAnchors.get(f.i) || [f.cx, f.cy];
+      if (m) return `<text x="${labelX}" y="${-labelY}" font-size="${fz}" data-fz="${fz}"${dz} fill="${m.s === 'out' ? 'var(--faint)' : 'var(--warn)'}" font-weight="700" pointer-events="none">${kind}<tspan x="${labelX}" dy="1.15em" font-weight="400" font-size="0.8em">区画${f.no}</tspan></text>`;
+      return `<text x="${labelX}" y="${-labelY}" font-size="${fz}" data-fz="${fz}"${dz} fill="${s ? 'var(--accent)' : o != null ? roomColor(o) : 'var(--muted)'}" font-weight="700" pointer-events="none">区画${f.no}<tspan x="${labelX}" dy="1.15em" font-weight="400" font-size="0.8em">${(Math.round(f.area * 100) / 100)}㎡</tspan></text>`;
     }).join('') + RL.map(r => {
       /* 部屋の名前の位置：いちばん広い区画の字の位置。字の大きさもその区画に合わせて少し大きく */
       const F = r.faces.map(i => byI.get(i)).filter(Boolean); if (!F.length || F.every(f => sel.has(f.i))) return '';
       const big = F.reduce((a, b) => (b.area > a.area ? b : a)), bx = big.poly ? big.poly.map(q => q[0]) : [0, 1], bw = Math.max(...bx) - Math.min(...bx), fz = Math.max(0.02, Math.min((fzOf.get(big.i) || fs) * 1.15, bw / (String(r.name).length + 1.5))), E2 = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-      return `<text x="${big.cx}" y="${-big.cy}" font-size="${fz}" data-fz="${fz}" fill="${roomColor(r.color)}" font-weight="700" pointer-events="none">${E2(r.name)}<tspan x="${big.cx}" dy="1.15em" font-weight="400" font-size="0.8em">${Math.round((r.area || F.reduce((a, f) => a + f.area, 0)) * 100) / 100}㎡${F.length > 1 ? `（${F.length}区画）` : ''}</tspan></text>`;
+      const [labelX, labelY] = labelAnchors.get(big.i) || [big.cx, big.cy];
+      return `<text x="${labelX}" y="${-labelY}" font-size="${fz}" data-fz="${fz}" fill="${roomColor(r.color)}" font-weight="700" pointer-events="none">${E2(r.name)}<tspan x="${labelX}" dy="1.15em" font-weight="400" font-size="0.8em">${Math.round((r.area || F.reduce((a, f) => a + f.area, 0)) * 100) / 100}㎡${F.length > 1 ? `（${F.length}区画）` : ''}</tspan></text>`;
     }).join('');
     /* 区画ではない所（表・表題欄など）に書いてある図面の文字を、その場所にそのまま出す（左下が文字の位置） */
     const E = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -184,16 +192,46 @@ export function planView(box, plan, opt = {}) {
   }
   const hideLoupe = () => { loupe = false; lpEl.hidden = true; };
   let downAt = null;
-  svg.addEventListener('pointerdown', e => { svg.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = false; downAt = [e.clientX, e.clientY];
-    drag = null; clearTimeout(longT);
-    if (pts.size === 1 && opt.onDragStart) {
+  svg.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    const first = pts.size === 0;
+    svg.setPointerCapture(e.pointerId);
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    clearTimeout(longT);
+    if (!first) {
+      // Once a gesture has used two fingers, lifting the last finger is never a tap.
+      moved = true;
+      if (drag) { drag.end(true); drag = null; }
+      hideLoupe();
+      if (pts.size === 2) {
+        const [a, b] = [...pts.values()];
+        startDist = Math.hypot(a[0] - b[0], a[1] - b[1]);
+        startVb = vb.slice();
+        startMid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      }
+      return;
+    }
+    moved = false;
+    startVb = null;
+    downAt = [e.clientX, e.clientY];
+    drag = null;
+    if (opt.onDragStart) {
       const [ux, uy, sc] = toUser(e.clientX, e.clientY);
       drag = opt.onDragStart(ux, -uy, sc) || null;
-      if (drag) { dragStart = [e.clientX, e.clientY]; longT = setTimeout(() => { if (drag && !moved) { drag.long = true; if (navigator.vibrate) navigator.vibrate(15); drag.onLong && drag.onLong(); } }, 450); }
     }
-    /* 虫めがね：何もつかんでいない所を0.45秒押したままにすると、指の所を大きく見せる。線の端・線の上に吸い付き、離した所に決める */
-    if (pts.size === 1 && !drag) { lpStart = [e.clientX, e.clientY]; longT = setTimeout(() => { if (pts.size === 1 && !lpMovedFar) { loupe = true; if (navigator.vibrate) navigator.vibrate(15); showLoupe(e.clientX, e.clientY); } }, 450); lpMovedFar = false; }
-    if (pts.size === 2) { drag = null; clearTimeout(longT); hideLoupe(); const [a, b] = [...pts.values()]; startDist = Math.hypot(a[0] - b[0], a[1] - b[1]); startVb = vb.slice(); startMid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; } });
+    if (drag) {
+      dragStart = downAt;
+      longT = setTimeout(() => {
+        if (drag && !moved) { drag.long = true; if (navigator.vibrate) navigator.vibrate(15); drag.onLong?.(); }
+      }, 450);
+    } else {
+      lpStart = downAt;
+      lpMovedFar = false;
+      longT = setTimeout(() => {
+        if (pts.size === 1 && !lpMovedFar) { loupe = true; if (navigator.vibrate) navigator.vibrate(15); showLoupe(e.clientX, e.clientY); }
+      }, 450);
+    }
+  });
   svg.addEventListener('pointermove', e => {
     if (!pts.has(e.pointerId)) return;
     const prev = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
@@ -209,7 +247,7 @@ export function planView(box, plan, opt = {}) {
     if (pts.size === 1) {
       const dx = e.clientX - prev[0], dy = e.clientY - prev[1];
       if (Math.abs(dx) + Math.abs(dy) > 0) { if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 10) moved = true; const s = toUser(0, 0)[2]; vb[0] -= dx * s; vb[1] -= dy * s; set(); }
-    } else if (pts.size === 2) {
+    } else if (pts.size === 2 && startVb && startDist > 0) {
       moved = true;
       const [a, b] = [...pts.values()]; const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
       vb = startVb.slice(); set(); zoomAt(startMid[0], startMid[1], d / startDist);
@@ -219,7 +257,6 @@ export function planView(box, plan, opt = {}) {
   });
   /* その点を含む区画のうち一番小さい物（図枠の内側のような大きい区画が、上に重なっていても小さい方を選ぶ） */
   /* ほかの区画を2つ以上中に含む区画（図枠の内側・建物の外まわり）はタップで選ばない（区画の無い所を押すと図面全体が選ばれていた）。区画の一覧からは選べる */
-  const pin = (x, y, P) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { if (((P[i][1] > y) !== (P[j][1] > y)) && x < (P[j][0] - P[i][0]) * (y - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]) c = !c; } return c; };
   const wrapM = new Map(), wraps = (z) => { if (!wrapM.has(z.i)) { let k = 0; for (const o of plan.faces) { if (o !== z && o.area < z.area && pin(o.cx, o.cy, z.poly) && ++k >= 2) break; } wrapM.set(z.i, k >= 2); } return wrapM.get(z.i); };
   const faceAt0 = (x, y) => { let best = null; for (const z of plan.faces) { const P = z.poly; if (!P || P.length < 3 || (best && z.area >= best.area)) continue; if (!pin(x, y, P) || opt.pickFace?.(z) === false || wraps(z)) continue; best = z; } return best; };
   /* どの区画にも入らない所（机・棚のかたまりの中など）を押した時：上下左右に見て、8m 以内で最初に当たる区画が3方向以上で同じなら、その区画（まわりを囲んでいる部屋）を選ぶ。4方向とも何かの区画に当たれば、いちばん近い区画。建物の外を押した時は選ばない */
@@ -243,6 +280,7 @@ export function planView(box, plan, opt = {}) {
   const faceAt = (x, y) => { const f = faceAt0(x, y); if (f || opt.skipNearbyPick?.(x, y)) return f; const g = faceAround(x, y); if (g) g._around = true; return g; };
   const tapFace = f => { const ar = !!f._around; delete f._around; opt.onTap(f.i, { around: ar }); };
   const up = e => {
+    if (!pts.has(e.pointerId)) return;
     const was = pts.size; pts.delete(e.pointerId); clearTimeout(longT);
     if (loupe) {
       const at = lpAt; hideLoupe(); if (e.type !== 'pointerup' || !at) return;
@@ -251,13 +289,12 @@ export function planView(box, plan, opt = {}) {
       else if (opt.onPoint) opt.onPoint(at[0], at[1], toUser(0, 0)[2], true);
       return;
     }
+    if (e.type !== 'pointerup') moved = true;
     if (drag && moved) { const d = drag; drag = null; d.end(e.type !== 'pointerup'); return; }
     /* なぞる用に掴んだが動かさずに離した＝タップ：掴んだ時の準備（自動のスイッチを置いたスイッチに変える など）を取り消してから、タップとして扱う */
     if (drag && !moved) { const d = drag; drag = null; try { d.end(true); } catch (err) { console.error(err); } }
     drag = null;
     if (was === 1 && !moved && e.type === 'pointerup') {
-      const t = document.elementFromPoint(e.clientX, e.clientY);
-      const pg = t && t.closest && t.closest('polygon[data-i]');
       const [ux, uy, sc] = toUser(e.clientX, e.clientY);
       const mode = opt.mode ? opt.mode() : 'room';
       const fa = mode === 'room' && opt.onTap ? faceAt(ux, -uy) : null;
@@ -265,7 +302,7 @@ export function planView(box, plan, opt = {}) {
       else if (opt.onPoint) opt.onPoint(ux, -uy, sc);
     }
   };
-  svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
+  svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up); svg.addEventListener('lostpointercapture', up);
   svg.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.2 : 1 / 1.2); }, { passive: false });
   box.querySelector('.pv-tools').addEventListener('click', e => {
     const z = e.target.closest('[data-z]'); if (!z) return;
