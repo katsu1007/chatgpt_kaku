@@ -1,4 +1,4 @@
-import { addRoomOutlines, checkDxfLines, detailGroups, graphRoomAt, linesInSheet, straightenDoorThresholds } from './geometry-check.js';
+import { addRoomOutlines, checkDxfLines, detailGroups, graphRoomAt, linesInSheet, repairImportedFaces, straightenDoorThresholds } from './geometry-check.js';
 import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet, showTakeoffTrace } from './field-tools.js';
 import { dimensionFaceMarks, fixtureLabelAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
@@ -673,12 +673,19 @@ function stepRooms(ctx) {
     const faces = d?.plan?.faces, texts = d?.src2?.texts;
     if (!faces || !texts?.length) return {};
     if (dimensionCache?.faces !== faces || dimensionCache?.texts !== texts || dimensionCache?.updatedAt !== p.updatedAt) {
-      dimensionCache = { faces, texts, updatedAt: p.updatedAt, marks: dimensionFaceMarks(faces, texts, d.fixtures || [], d.doors || []) };
+      dimensionCache = { faces, texts, updatedAt: p.updatedAt, marks: dimensionFaceMarks(faces, texts, d.fixtures || [], d.doors || [], d.plan.segs || []) };
     }
     return dimensionCache.marks;
   };
+  const blockedFace = (id, bounds) => bounds[id]?.type === 'sheet-boundary' ||
+    (dimensionMarks()[id]?.type === 'dimension-line' && !owner().has(id) && p.drawing.faceJoin?.[id] == null);
   const faceMarks = () => { const a = r2marks() || outMarks(), b = p.drawing ? sheetMarks(p.drawing) : {}, h = handMarks(); 
     const o = { ...dimensionMarks(), ...a, ...h, ...b };
+    for (const [id, mark] of Object.entries(dimensionMarks())) {
+      if (mark.type !== 'dimension-line') continue;
+      if (blockedFace(+id, {}) && !h[id]) o[id] = mark;
+      else if (o[id] === mark) delete o[id];
+    }
     if (!Object.keys(o).length) return null;
     Object.keys(o).forEach(k => { if (o[k] && o[k].s === 'out' && TXT_TYPES.has(o[k].type)) o[k] = { ...o[k], hide: true }; });
     return o; };
@@ -1009,8 +1016,8 @@ function stepRooms(ctx) {
   const makeRooms = async each => {
     const drawing = p.drawing, plan = drawing.plan;
     const bounds = sheetMarks(p.drawing);
-    const ids = [...sel].filter(i => bounds[i]?.type !== 'sheet-boundary');
-    if (!ids.length) { toast('図の境界にまたがる場合は「区画を探し直す」か「測る」で壁の内側を指定してください'); return; }
+    const ids = [...sel].filter(i => !blockedFace(i, bounds));
+    if (!ids.length) { toast('拾い対象の区画が選ばれていません。「区画を探し直す」か「測る」で壁の内側を指定してください'); return; }
     if (ids.some(i => bounds[i]?.type === 'sheet-overlap')) {
       const ok = await ask('図の境界に近い区画を登録しますか？', '表示中の輪郭が実際の壁に沿っている場合に登録してください。外側が含まれている場合は「区画を探し直す」か「測る」を使ってください。', { ok: '確認して登録' });
       if (!ok || p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
@@ -1068,6 +1075,18 @@ function stepRooms(ctx) {
         }
       }
       touch(p); rebaseUndo(p); } catch (e) { console.warn('解析を作り直せませんでした', e); } } }   // 自動で直しただけなので、元に戻すの控えには積まない
+    const d = p.drawing;
+    const repair = (plan, analysis, protectedIds) => repairImportedFaces(plan, analysis?.sheets || [], d.src2,
+      d.doors || [], protectedIds);
+    if (d?.plan && d.src2?.detailSegs?.length && d.faceRepair !== 1) {
+      const protectedIds = new Set([...owner().keys(), ...Object.keys(d.faceOff || {}).map(Number),
+        ...Object.keys(d.faceJoin || {}).map(Number), ...Object.values(d.faceJoin || {}).map(Number)]);
+      d.plan = repair(d.plan, d.analysis, protectedIds);
+      const alternate = d.reader === 'v2' ? d.v1 : d.v2;
+      if (alternate?.faces) alternate.faces = repair({ ...d.plan, faces: alternate.faces }, alternate.analysis, protectedIds).faces;
+      d.faceRepair = 1;
+      touch(p); rebaseUndo(p);
+    }
     body.innerHTML = drawingCard(p) + `<div class="rooms">${p.rooms.map((r, i) => roomCard(r, i, p)).join('') || `<div class="card empty"><b>まだ部屋がありません</b>下のボタンで部屋を足してください。</div>`}</div>
       <div class="addbar" style="margin-top:12px"><button class="btn primary" id="addRoom">${icon('plus')}部屋を足す</button>
       </div>`;
@@ -1078,7 +1097,7 @@ function stepRooms(ctx) {
     if (p.drawing && p.drawing.plan) {
       const pickBounds = sheetMarks(p.drawing);
       view = planView(body.querySelector('#dwgView'), p.drawing.plan, {
-        pickFace: face => pickBounds[face.i]?.type !== 'sheet-boundary',
+        pickFace: face => !blockedFace(face.i, pickBounds),
         onEmptyTap: () => toast('部屋の区画が見つかりません。「区画を探し直す」で壁の内側を指定できます'),
         keep: keepV,
         selected: () => sel, owner, fixtures: fxList, bg: p.drawing.bg && p.sketch && p.sketch.img ? { ...p.sketch.img, s: p.drawing.bg.s } : null, fixSel: () => (mode === 'fix' ? fsel : -1), mode: () => mode, fixG: p.drawing.fixG || '', fixGd: p.drawing.fixGd || '',
@@ -1410,7 +1429,7 @@ function stepRooms(ctx) {
     if (pw) { pset.where = pw.dataset.pwhere; pfaces.clear(); psegs.clear(); psel = null; paintSel(); return; }
     if (mb) { mode = mb.dataset.mode; psel = null; pfaces.clear(); psegs.clear(); fsel = -1; addAt = null; cutA = null; linkSel = null; wsel.clear(); wpts.length = 0; if (mode !== 'meas') { meas.pts = []; meas.redo = []; } paintSel(); return; }
     const fb = e.target.closest('[data-face]');
-    if (fb) { const i = +fb.dataset.face; if (sheetMarks(p.drawing)[i]?.type === 'sheet-boundary') return; if (sel.has(i)) sel.delete(i); else sel.add(i); paintSel(); return; }
+    if (fb) { const i = +fb.dataset.face; if (blockedFace(i, sheetMarks(p.drawing))) return; if (sel.has(i)) sel.delete(i); else sel.add(i); paintSel(); return; }
     const da = e.target.closest('[data-act]');
     if (da && !da.closest('[data-room]')) {
       const a = da.dataset.act;
@@ -1615,7 +1634,7 @@ function stepRooms(ctx) {
         /* 選んだ区画と同じ大きさ（面積も周りの長さも 2% 以内か 0.02 以内）の、まだ部屋にしていない区画を足す。トイレのブースなどをまとめて選ぶ */
         const own = owner(), F = p.drawing.plan.faces, boundary = sheetMarks(p.drawing), base = [...sel].map(i => F.find(f => f.i === i)).filter(Boolean);
         const near = (x, y) => Math.abs(x - y) <= Math.max(0.02, Math.abs(y) * 0.02);
-        let k = 0; F.forEach(f => { if (sel.has(f.i) || own.has(f.i) || boundary[f.i]?.type === 'sheet-boundary') return; if (base.some(b => near(f.area, b.area) && near(f.peri, b.peri))) { sel.add(f.i); k++; } });
+        let k = 0; F.forEach(f => { if (sel.has(f.i) || own.has(f.i) || blockedFace(f.i, boundary)) return; if (base.some(b => near(f.area, b.area) && near(f.peri, b.peri))) { sel.add(f.i); k++; } });
         paintSel(); toast(k ? `同じ大きさの区画を ${k} 個足しました（全部で ${sel.size} 区画）` : '同じ大きさで、まだ部屋にしていない区画はありませんでした'); return;
       }
       if (a === 'selRest') { const own = owner(), mk = faceMarks() || {}; p.drawing.plan.faces.forEach(f => { if (!own.has(f.i) && !mk[f.i]) sel.add(f.i); }); paintSel(); return; }

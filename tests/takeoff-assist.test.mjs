@@ -67,3 +67,13 @@ test('a slightly misplaced sheet boundary leaves a room selectable for review', 
   assert.equal(marks[16].type, 'sheet-overlap');
   assert.equal(marks[16].s, 'hold');
 });
+
+test('a verified vertical dimension excludes a strip while keeping a named room', () => {
+  const face = { i: 12, area: 1.5, poly: [[0, 0], [0.75, 0], [0.75, 2], [0, 2]] };
+  const label = { t: '1,382', x: 0.22, y: 1 };
+  const axis = [0.25, 0.3, 0.25, 1.682];
+  const extensions = [[0.1, 0.3, 0.25, 0.3], [0.1, 1.682, 0.25, 1.682]];
+  assert.equal(dimensionFaceMarks([face], [label], [], [], [axis, ...extensions])[12].type, 'dimension-line');
+  assert.deepEqual(dimensionFaceMarks([face], [label], [], [], [axis, extensions[0]]), {});
+  assert.deepEqual(dimensionFaceMarks([{ ...face, name: 'PS' }], [label], [], [], [axis, ...extensions]), {});
+});

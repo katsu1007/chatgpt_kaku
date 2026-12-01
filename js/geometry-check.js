@@ -1,4 +1,6 @@
 import { buildPlanarGraph } from '../original/planar-geometry.js';
+import { dimensionBands } from './reader2/index.js';
+import { pip } from './lighting.js';
 
 function inside(x, y, points) {
   let hit = false;
@@ -196,4 +198,47 @@ export function detailGroups(raw) {
   }
   const fine = new Set(stats.flatMap((s,i) => s.count >= 200 && s.short/s.count >= 0.995 && s.length/s.count < 0.04 ? [i] : []));
   return raw.segs.filter(line => fine.has(line[4])).map(line => line.slice(0,4));
+}
+
+
+export function repairImportedFaces(plan, sheets, source, doors, protectedIds) {
+  if (!source?.detailSegs?.length || !doors.length || !plan.segs?.length) return plan;
+  const key = line => line.slice(0, 4).join(',');
+  const detail = new Set(source.detailSegs.map(key));
+  const faces = [...plan.faces];
+  let remaining = 24;
+  let changed = false;
+  for (const { box, kind } of sheets) {
+    if (kind === 'table') continue;
+    const within = ([x, y]) => x > box[0] && x < box[2] && y > box[1] && y < box[3];
+    const scoped = linesInSheet(plan.segs, box);
+    const coarse = scoped.filter(line => !detail.has(key(line)));
+    if (coarse.length === scoped.length) continue;
+    const dimensions = new Set(dimensionBands(scoped, source.texts || []).flatMap(band => band.line ? [key(band.line)] : []));
+    const walls = coarse.filter(line => !dimensions.has(key(line)));
+    for (let i = 0; i < faces.length && remaining > 0; i++) {
+      const face = faces[i];
+      if (face.hand || face.recoveredOpen || protectedIds.has(face.i) ||
+          !(face.area >= 0.6 && face.area <= 40) || !face.poly.every(within) ||
+          !pip(face.cx, face.cy, face.poly)) continue;
+      const nearbyDoors = doors.filter(door => door.c && within(door.c) &&
+        Math.hypot(door.c[0] - face.cx, door.c[1] - face.cy) <= 2.3);
+      if (!nearbyDoors.length) continue;
+      remaining--;
+      const { candidate } = graphRoomAt(walls, face.cx, face.cy, box);
+      if (!candidate) continue;
+      const { points, runs } = straightenDoorThresholds(candidate.points, nearbyDoors);
+      const area = Math.abs(signedArea(points));
+      if (!runs.length || area <= face.area * 1.15 || area > face.area * 2.25 ||
+          !points.every(within) || !face.poly.every(([x, y]) => pip(x, y, points)) ||
+          faces.some(other => other.i !== face.i && pip(other.cx, other.cy, points))) continue;
+      const peri = points.reduce((sum, [x, y], j) => {
+        const [a, b] = points[(j + 1) % points.length];
+        return sum + Math.hypot(x - a, y - b);
+      }, 0);
+      faces[i] = { ...face, poly: points, area, peri, recoveredOpen: runs };
+      changed = true;
+    }
+  }
+  return changed ? { ...plan, faces } : plan;
 }

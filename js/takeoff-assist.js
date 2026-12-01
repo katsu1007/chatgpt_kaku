@@ -1,3 +1,5 @@
+import { pip as pointInFace } from './lighting.js';
+import { dimensionBands } from './reader2/index.js';
 const axisTolerance = 0.025;
 const searchDistance = 15;
 
@@ -139,24 +141,29 @@ export function multiSheetFaceMarks(faces, sheets) {
   return marks;
 }
 
-export function dimensionFaceMarks(faces, texts = [], fixtures = [], doors = []) {
+export function dimensionFaceMarks(faces, texts = [], fixtures = [], doors = [], segments = []) {
+  const vertical = dimensionBands(segments.map(([x, y, a, b]) => [y, x, b, a]),
+    texts.map(label => ({ ...label, x: label.y, y: label.x }))).flatMap(band => band.line ? [band.line] : []);
   const labels = texts.filter(label => Number.isFinite(label.x) && Number.isFinite(label.y))
     .map(label => ({ ...label, t: String(label.t || '').normalize('NFKC').trim() }));
   const marks = {};
   for (const face of faces) {
-    if (face.hand || face.name || !face.poly || face.poly.length < 3 || !(face.area > 0 && face.area <= 1.8)) continue;
+    if (face.hand || face.recoveredOpen || face.name || !face.poly || face.poly.length < 3 || !(face.area > 0 && face.area <= 1.8)) continue;
     const xs = face.poly.map(point => point[0]), ys = face.poly.map(point => point[1]);
     const left = Math.min(...xs), right = Math.max(...xs), bottom = Math.min(...ys), top = Math.max(...ys);
     const short = Math.min(right - left, top - bottom), long = Math.max(right - left, top - bottom);
-    if (!(short > 0 && short <= 0.65 && long >= short * 2.5)) continue;
+    if (!(short > 0 && short <= 1 && long >= short * 2)) continue;
     const near = (x, y, margin = 0) => x >= left - margin && x <= right + margin &&
       y >= bottom - margin && y <= top + margin;
     if (!labels.some(label => /^(?:\d{2,5}|\d{1,2},\d{3})$/.test(label.t) && near(label.x, label.y, 0.35))) continue;
     if (labels.some(label => /[\p{L}]/u.test(label.t) && near(label.x, label.y)) ||
         fixtures.some(fixture => fixture.b?.length === 4 && fixture.t !== 'other' &&
           near((fixture.b[0] + fixture.b[2]) / 2, (fixture.b[1] + fixture.b[3]) / 2, 0.1)) ||
-        doors.some(door => door.c?.length >= 2 && near(door.c[0], door.c[1], 0.2))) continue;
-    marks[face.i] = { s: 'hold', type: 'dimension', why: '寸法の数字が近い細長い区画です。部屋か確認してください' };
+        doors.some(door => door.c?.length >= 2 && pointInFace(...door.c, face.poly))) continue;
+    const dimension = vertical.some(([y, x, b, a]) => near(x, y, 0.08) && near(a, b, 0.08) &&
+      [-0.1, 0, 0.1].some(dx => pointInFace((x + a) / 2 + dx, (y + b) / 2, face.poly)) && Math.abs(y - b) >= long * 0.25);
+    if (dimension) marks[face.i] = { s: 'out', hide: true, type: 'dimension-line', why: '寸法値と両端の補助線が一致するため、拾いから外しました' };
+    else if (short <= 0.65 && long >= short * 2.5 && !doors.some(door => door.c?.length >= 2 && near(door.c[0], door.c[1], 0.2))) marks[face.i] = { s: 'hold', type: 'dimension', why: '寸法の数字が近い細長い区画です。部屋か確認してください' };
   }
   return marks;
 }
