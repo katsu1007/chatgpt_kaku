@@ -112,6 +112,14 @@ export function multiSheetFaceMarks(faces, sheets) {
     const matches = plans.filter(sheet => containsBox(sheet.box, bounds, 0.15));
     const wholeSheets = plans.filter(sheet => containsBox(bounds, sheet.box, 0.15));
     const active = matches.some(sheet => sheet.use !== false);
+    const centerPlans = plans.filter(sheet => face.cx >= sheet.box[0] && face.cx <= sheet.box[2] &&
+      face.cy >= sheet.box[1] && face.cy <= sheet.box[3]);
+    if (!face.hand && separated && !matches.length && !wholeSheets.length &&
+        centerPlans.length === 1 && centerPlans[0].use !== false &&
+        overlapBoxArea(centerPlans[0].box, bounds) >= overlapBoxArea(bounds, bounds) * 0.5) {
+      marks[face.i] = { s: 'hold', type: 'sheet-overlap', why: '推定した図の境界が区画を横切っています。実際の壁を確認してください' };
+      continue;
+    }
     if (!face.hand && separated && (!matches.length || wholeSheets.length)) {
       marks[face.i] = { s: 'out', type: 'sheet-boundary', hide: true,
         why: wholeSheets.length ? '図全体を囲む外枠です' : '図の外側、または複数の図にまたがる範囲です' };

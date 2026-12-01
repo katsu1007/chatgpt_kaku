@@ -1005,15 +1005,20 @@ function stepRooms(ctx) {
     toast(`区画${no}（${fmt(area, 2)}㎡・周り ${fmt(peri, 2)}m）を足しました。選んであるので、そのまま「終了：1部屋にする」で部屋にできます（区画を足す前には「元に戻す」で戻せません）`, { ms: 6000 });
     return;
   }
-  const makeRooms = each => {
-    const plan = p.drawing.plan;
+  const makeRooms = async each => {
+    const drawing = p.drawing, plan = drawing.plan;
     const bounds = sheetMarks(p.drawing);
-    const ids = [...sel].filter(i => bounds[i]?.type !== 'sheet-boundary' && bounds[i]?.type !== 'sheet-overlap');
+    const ids = [...sel].filter(i => bounds[i]?.type !== 'sheet-boundary');
     if (!ids.length) { toast('図の境界にまたがる場合は「区画を探し直す」か「測る」で壁の内側を指定してください'); return; }
+    if (ids.some(i => bounds[i]?.type === 'sheet-overlap')) {
+      const ok = await ask('図の境界に近い区画を登録しますか？', '表示中の輪郭が実際の壁に沿っている場合に登録してください。外側が含まれている場合は「区画を探し直す」か「測る」を使ってください。', { ok: '確認して登録' });
+      if (!ok || p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
+    }
+    const registering = new Set(ids);
     /* 選んだ区画が別の部屋に入っていたら、その部屋から外す */
     p.rooms.forEach(r => {
       if (!r.faces) return;
-      const keep = r.faces.filter(i => !sel.has(i));
+      const keep = r.faces.filter(i => !registering.has(i));
       if (keep.length !== r.faces.length) {
         r.faces = keep;
         if (keep.length) setGeo(r);
@@ -1049,9 +1054,18 @@ function stepRooms(ctx) {
   const draw = () => {
     /* 解析の作りを直した後に開いた図面は、覚えておいた文字・線から解析を作り直す（読み直さなくても図の分け方・工事名称が出る） */
     { const d = p.drawing; if (d && d.plan && d.analysis && d.src2 && d.analysis.ver !== R2VER) { try {
+      const prevSheets = sheetsOf(d), oldUse = d.sheetUse || {};
       const mk = (faces, shapes) => analyzeFrame({ segs: d.src2.segs.length ? d.src2.segs : d.plan.segs, faces, texts: d.src2.texts, fixtures: d.fixtures || [], doors: d.src2.doors || [], shapes });
       if (d.reader === 'v2' && d.v1) { d.analysis = mk(d.plan.faces, true); d.v1.analysis = mk(d.v1.faces, false); }
       else { d.analysis = mk(d.plan.faces, false); if (d.v2 && d.v2.faces) d.v2.analysis = mk(d.v2.faces, true); }
+      const nextSheets = sheetsOf(d);
+      for (const sheet of nextSheets) {
+        if (!sheet.title || sheet.key in oldUse) continue;
+        const matches = prevSheets.filter(old => old.title === sheet.title && old.kind === sheet.kind);
+        if (matches.length === 1 && matches[0].key in oldUse) {
+          d.sheetUse = { ...d.sheetUse, [sheet.key]: oldUse[matches[0].key] };
+        }
+      }
       touch(p); rebaseUndo(p); } catch (e) { console.warn('解析を作り直せませんでした', e); } } }   // 自動で直しただけなので、元に戻すの控えには積まない
     body.innerHTML = drawingCard(p) + `<div class="rooms">${p.rooms.map((r, i) => roomCard(r, i, p)).join('') || `<div class="card empty"><b>まだ部屋がありません</b>下のボタンで部屋を足してください。</div>`}</div>
       <div class="addbar" style="margin-top:12px"><button class="btn primary" id="addRoom">${icon('plus')}部屋を足す</button>
@@ -1061,7 +1075,10 @@ function stepRooms(ctx) {
     /* 前の版で読み込んだ図面は、区画の番号を前のKAKUと同じ付け方に直す（部屋とのつながりは区画の i なので変わらない） */
     if (p.drawing && p.drawing.plan && p.drawing.plan.order !== 2) { orderFacesOf(p.drawing.plan); p.drawing.plan.order = 2; touch(p); rebaseUndo(p); }
     if (p.drawing && p.drawing.plan) {
+      const pickBounds = sheetMarks(p.drawing);
       view = planView(body.querySelector('#dwgView'), p.drawing.plan, {
+        pickFace: face => pickBounds[face.i]?.type !== 'sheet-boundary',
+        onEmptyTap: () => toast('部屋の区画が見つかりません。「区画を探し直す」で壁の内側を指定できます'),
         keep: keepV,
         selected: () => sel, owner, fixtures: fxList, bg: p.drawing.bg && p.sketch && p.sketch.img ? { ...p.sketch.img, s: p.drawing.bg.s } : null, fixSel: () => (mode === 'fix' ? fsel : -1), mode: () => mode, fixG: p.drawing.fixG || '', fixGd: p.drawing.fixGd || '',
         extraTools: `<button class="iconbtn" data-act="dwgFs" title="${dwgFs ? '全画面をやめる' : '全画面で編集する'}" aria-label="${dwgFs ? '全画面をやめる' : '全画面で編集する'}">${icon(dwgFs ? 'shrink' : 'full')}</button>`,

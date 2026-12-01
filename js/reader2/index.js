@@ -9,7 +9,7 @@
 import { analyze as analyzeFrame } from './frame.js';
 import { joinTexts, classify, equipment, titleInfo, sheetTitles, labelBoxes } from './text.js';
 
-export const VER = 5;   // 5：表題欄の枠が無い図面でも、見出しのかたまりから工事名称などを読む（現場トイレ）。   // 4：左右の縦線が無い図枠（上下の横線だけ。0530）も図枠と見る。3：図の分け方（sheets）・工事名称のつなぎ方を足した。古い解析は開いた時に作り直す
+export const VER = 6;   // 5：表題欄の枠が無い図面でも、見出しのかたまりから工事名称などを読む（現場トイレ）。   // 4：左右の縦線が無い図枠（上下の横線だけ。0530）も図枠と見る。3：図の分け方（sheets）・工事名称のつなぎ方を足した。古い解析は開いた時に作り直す
 
 /* 1つの図枠の中に、今の図と改修の案が段になって並ぶ図面（三井屋：左の縦の文字「現況図」「プラン③」「プラン⑤」）を段ごとの図に分ける。
  *   見出し：図枠の中（表・表題欄の外）の短い文字で、現況図・既存図・改修前／後・計画図・プラン○・○案 の形の物
@@ -18,7 +18,7 @@ export const VER = 5;   // 5：表題欄の枠が無い図面でも、見出し�
  *   段の境目：上と下の見出しの間で、図の幅の6割以上ある横の長い線のうち一番上（段の見出しの帯の上の線）。無ければまん中
  *   出力：[{ box, title, kind, alt }]（alt：プラン③・A案のように、同じ所の案がいくつもある物） */
 const BAND_LABEL = /^(現況図?|既存図?|改修前図?|改修後図?|計画図?|改修図|プラン\s*[①-⑳0-9０-９A-Za-zＡ-Ｚ]*|[A-ZＡ-Ｚ]案|案\s*[①-⑳0-9０-９A-Za-zＡ-Ｚ]+)$/;
-export function splitBands(fb, texts = [], segs = [], skip = []) {
+export function splitBands(fb, texts = [], segs = [], skip = [], faces = []) {
   const inBox = (x, y, b) => x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3];
   const L = texts.map(t => ({ ...t, s: String(t.t).replace(/[\s\u3000]+/g, '') }))
     .filter(t => inBox(t.x, t.y, fb) && t.x <= fb[0] + (fb[2] - fb[0]) * 0.1 && !skip.some(b => inBox(t.x, t.y, b)) && BAND_LABEL.test(t.s));
@@ -29,12 +29,22 @@ export function splitBands(fb, texts = [], segs = [], skip = []) {
   col = col.sort((p, q) => q.y - p.y).filter((t, k, A) => !k || A[k - 1].y - t.y >= 1);
   if (col.length < 2) return null;
   const w = fb[2] - fb[0];
-  const longH = segs.filter(s => Math.abs(s[1] - s[3]) < 0.01 && Math.abs(s[0] - s[2]) >= w * 0.6 * 0.6 && Math.min(s[0], s[2]) <= col[0].x + 2);
+  const longH = segs.filter(s => Math.abs(s[1] - s[3]) < 0.01 && Math.abs(s[0] - s[2]) >= w * 0.36 && Math.min(s[0], s[2]) <= col[0].x + 2);
+  const spans = faces.filter(f => !f.hand && f.poly?.length >= 3).map(f => {
+    const ys = f.poly.map(point => point[1]);
+    return { lo: Math.min(...ys), hi: Math.max(...ys), area: f.area };
+  }).filter(f => f.area >= 0.6);
   const cuts = [];
   for (let k = 0; k + 1 < col.length; k++) {
     const hi = col[k].y, lo = col[k + 1].y;
-    const ys = longH.map(s => s[1]).filter(y => y < hi - 0.05 && y > lo + 0.05).sort((p, q) => q - p);
-    cuts.push(ys.length ? ys[0] : (hi + lo) / 2);
+    const candidates = longH.filter(line => line[1] < hi - 0.05 && line[1] > lo + 0.05);
+    const score = line => {
+      const y = line[1], length = Math.abs(line[2] - line[0]);
+      const crossed = spans.filter(f => f.lo < y - 0.15 && f.hi > y + 0.15 && f.hi - f.lo < hi - lo).length;
+      return length / w - Math.min(crossed, 4) * 0.3;
+    };
+    candidates.sort((a, b) => score(b) - score(a) || b[1] - a[1]);
+    cuts.push(candidates.length ? candidates[0][1] : (hi + lo) / 2);
   }
   const kindOf = (t) => /現況|既存|改修前/.test(t) ? 'now' : 'plan';
   return col.map((t, k) => ({ box: [fb[0], k + 1 < col.length ? cuts[k] : fb[1], fb[2], k ? cuts[k - 1] : fb[3]], title: t.s, kind: kindOf(t.s), alt: /プラン\s*\S|案/.test(t.s) }));
@@ -87,7 +97,7 @@ export function analyzeAll({ segs = [], faces = [], texts = [], fixtures = [], d
   const title = titleInfo(J.texts, tbx.length ? tbx : labelBoxes(J.texts));   // 表題欄の枠が見つからない時は、見出しのかたまりで
   const sheets0 = sheetTitles(J.texts, A.regions.filter(r => r.type === 'frame').map(r => r.box), A.regions.filter(r => r.type === 'title').map(r => r.box));
   const skipB = A.regions.filter(r => r.type === 'title' || r.type === 'table').map(r => r.box);
-  const sheets = sheets0.flatMap(x => (x.kind !== 'table' && splitBands(x.box, J.texts, segs, skipB)) || [x]);
+  const sheets = sheets0.flatMap(x => (x.kind !== 'table' && splitBands(x.box, J.texts, segs, skipB, faces)) || [x]);
   /* 図面の名前は、図枠ごとに読んだ物（sheetTitles）の方が確か（表題欄の見出しの右だけ見ると会社名などを拾う） */
   const st = [...new Set(sheets.map(x => x.title).filter(Boolean))];
   if (sheets.length >= 2 && st.length) title.sheet = st;

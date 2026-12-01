@@ -60,3 +60,10 @@ test('active plan wins in an overlapping border and mixed faces remain reviewabl
   assert.equal(marks[3].type, 'sheet-overlap');
   assert.equal(marks[4].type, 'sheet-boundary');
 });
+
+test('a slightly misplaced sheet boundary leaves a room selectable for review', () => {
+  const face = { i: 16, cx: 5, cy: 5, poly: [[3,3],[10.3,3],[10.3,7],[3,7]] };
+  const marks = multiSheetFaceMarks([face], [{ box: [0,0,10,10], use: true }, { box: [10,0,20,10], use: false }]);
+  assert.equal(marks[16].type, 'sheet-overlap');
+  assert.equal(marks[16].s, 'hold');
+});

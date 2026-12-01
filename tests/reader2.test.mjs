@@ -91,3 +91,10 @@ test('寸法線・図枠線・細線のまとまりを役割候補として分�
   assert.ok(Object.keys(result.off).includes('0'));
   assert.ok(Object.keys(result.off).includes('1'));
 });
+
+test('段分割は部屋を横切る壁線より図幅全体の仕切り線を優先する', () => {
+  const bands = splitBands([0,0,20,20], [{t:'プラン③',x:1,y:17},{t:'プラン⑤',x:1,y:7}],
+    [[0,14,10,14],[0,11,20,11]], [], [rect(1,2,12,8,16)]);
+  assert.equal(bands[0].box[1], 11);
+  assert.equal(bands[1].box[3], 11);
+});
