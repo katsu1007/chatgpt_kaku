@@ -9,6 +9,35 @@ function inside(x, y, points) {
   return hit;
 }
 
+function shortWallJoins(lines) {
+  const endpoints = new Map();
+  for (const {x1,y1,x2,y2} of lines) {
+    const len = Math.hypot(x2-x1,y2-y1);
+    if (len < 0.15) continue;
+    for (const edge of [[x1,y1,(x1-x2)/len,(y1-y2)/len],[x2,y2,(x2-x1)/len,(y2-y1)/len]]) {
+      const key = edge.slice(0,2).map(v => Math.round(v*1000)).join(',');
+      if (!endpoints.has(key)) endpoints.set(key, []);
+      endpoints.get(key).push(edge);
+    }
+  }
+  const free = [...endpoints.values()].filter(group => group.length === 1).map(group => group[0])
+    .sort((a,b) => a[0]-b[0]);
+  const matches = free.map(() => []);
+  for (let i = 0; i < free.length; i++) {
+    const [x,y,ux,uy] = free[i];
+    for (let j = i+1; j < free.length && free[j][0]-x <= 0.03; j++) {
+      const [a,b,vx,vy] = free[j], dx = a-x, dy = b-y, d = Math.hypot(dx,dy);
+      if (d < 0.006 || d > 0.03 || (ux*dx+uy*dy)/d < 0.97 || (vx*dx+vy*dy)/d > -0.97) continue;
+      matches[i].push(j); matches[j].push(i);
+    }
+  }
+  return free.flatMap(([x1,y1], i) => {
+    const [j] = matches[i];
+    return matches[i].length === 1 && j > i && matches[j].length === 1
+      ? [{ x1, y1, x2: free[j][0], y2: free[j][1], sourceId: 'wall-join:'+i }] : [];
+  });
+}
+
 export function graphRoomAt(segs, x, y, sheet = null) {
   const radius = 10;
   const box = sheet || [x - radius, y - radius, x + radius, y + radius];
@@ -24,16 +53,30 @@ export function graphRoomAt(segs, x, y, sheet = null) {
         Math.max(y1, y2) < Math.max(box[1], y - radius) || Math.min(y1, y2) > Math.min(box[3], y + radius)) continue;
     lines.push({ x1, y1, x2, y2 });
   }
-  const counts = { input: segs.length, local: lines.length, rejected };
+  const counts = { input: segs.length, local: lines.length, rejected, inputLines: lines };
   if (lines.length > 1800) return { ...counts, limited: true, candidate: null };
-  const graph = buildPlanarGraph(lines, { snapTolerance: 0.01 });
-  const candidate = graph.faces.filter(face => face.area >= 0.6 && face.area <= 160 &&
+  const build = input => buildPlanarGraph(input, { snapTolerance: 0.01 });
+  let graph = build(lines);
+  const pick = faces => faces.filter(face => face.area >= 0.6 && face.area <= 160 &&
     face.edgeIds.length === face.points.length &&
     face.points.every(p => p.x >= box[0] - 0.03 && p.x <= box[2] + 0.03 &&
       p.y >= box[1] - 0.03 && p.y <= box[3] + 0.03 &&
       Math.abs(p.x - x) < radius && Math.abs(p.y - y) < radius) && inside(x, y, face.points))
     .sort((a, b) => a.area - b.area)[0];
-  return { ...counts, faces: graph.faces.length, candidate: candidate
+  let candidate = pick(graph.faces);
+  let joins = [];
+  if (!candidate) {
+    const possible = shortWallJoins(lines);
+    if (possible.length) {
+      const repaired = build([...lines, ...possible]), next = pick(repaired.faces);
+      if (next) {
+        const sources = new Set(next.sourceRecords.map(record => record.sourceId));
+        joins = possible.filter(line => sources.has(line.sourceId));
+        if (joins.length) { graph = repaired; candidate = next; }
+      }
+    }
+  }
+  return { ...counts, faces: graph.faces.length, joins, candidate: candidate
     ? { area: candidate.area, points: candidate.points.map(p => [p.x, p.y]) } : null };
 }
 

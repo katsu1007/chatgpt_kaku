@@ -1,5 +1,5 @@
 import { addRoomOutlines, checkDxfLines, graphRoomAt, linesInSheet } from './geometry-check.js';
-import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet } from './field-tools.js';
+import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet, showTakeoffTrace } from './field-tools.js';
 import { dimensionFaceMarks, fixtureLabelAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
 import { state, registerView, setTop, go, touch, opts, findProject, masterItems, categories, removeProject, restoreProject, newProject, flush, trackUndo, paintUndo, stepUndo, rebaseUndo, resetUndo } from './app.js';
@@ -1126,15 +1126,17 @@ function stepRooms(ctx) {
               px >= scope.box[0] && px <= scope.box[2] && py >= scope.box[1] && py <= scope.box[3])) ? rectangle : null;
             const points = result.candidate?.points || fallback;
             const counts = `対象図の線 ${scopedLines.length}本、寸法線を除外 ${scopedLines.length - wallCandidates.length}本、周辺 ${result.local}本、閉じた輪郭 ${result.faces ?? '未計算'}件`;
-            if (!points) { toast(`${counts}。候補がありません。「測る」で壁の内側を指定できます`, { ms: 6000 }); return; }
-            const area = polyArea(points);
-            if (containing && (owner().has(containing.i) || area >= containing.area * 0.85)) {
-              toast(`${counts}。別方式の候補 ${fmt(area, 2)}㎡、既存区画 ${fmt(containing.area, 2)}㎡`, { ms: 6000 }); return;
-            }
+            const area = points ? polyArea(points) : 0;
+            const canAdd = !!points && (!containing || (!owner().has(containing.i) && area < containing.area * 0.85));
+            const method = result.candidate ? '交点を使う区画エンジン' : '矩形の再探索';
+            const message = [counts, points ? `候補 ${fmt(area, 2)}㎡（${method}）` : '閉じた候補がありません',
+              containing ? `元の区画 ${fmt(containing.area, 2)}㎡` : '',
+              result.joins?.length ? `30mm以内の継ぎ目を ${result.joins.length} か所補完` : '',
+              canAdd && containing ? '追加すると元の区画を拾い対象から外します' : ''].filter(Boolean).join(' · ');
             rescuePreview = points;
             paintSel();
-            const accepted = await ask('区画候補を追加しますか？',
-              `床 ${fmt(area, 2)}㎡（${result.candidate ? '交点を使う区画エンジン' : '矩形の再探索'}）。${counts}。輪郭が実際の壁か、既存の区画と重ならないか確認してください。開口は部屋を作った後に確認してください。${containing ? ' 元の区画は拾い対象から外します。' : ''}`, { ok: '候補を追加' });
+            const layers = [plan.segs || [], scopedLines, fallback ? wallCandidates : result.inputLines.map(l => [l.x1,l.y1,l.x2,l.y2])];
+            const accepted = await showTakeoffTrace({ x, y, layers, joins: result.joins, existing: containing?.poly, candidate: points, summary: message, accept: canAdd });
             rescuePreview = null;
             if (p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
             if (accepted) addManualFace(points, true, containing);

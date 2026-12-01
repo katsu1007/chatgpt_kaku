@@ -260,3 +260,58 @@ export function openSheetCompare(sheets, segments, filterLines) {
   confirmed.onchange = draw;
   load(0); load(1); draw();
 }
+
+export function showTakeoffTrace({ x, y, layers, joins = [], existing, candidate, summary, accept }) {
+  const labels = ['読めた線', '対象図の線', '区画エンジンに渡した線'];
+  let stage = 2;
+  return new Promise(resolve => {
+    const m = modal({
+      title: '拾い直しの根拠', wide: true,
+      body: `<p class="small">${esc(summary)}</p><div class="seg" aria-label="表示する線">
+        ${labels.map((label, i) => `<button type="button" data-trace-stage="${i}">${label}</button>`).join('')}
+        </div><canvas class="pdf-sheet" width="640" height="460" data-trace-map aria-label="拾い直しの根拠図"></canvas>
+        <p class="small muted">青：元の区画　緑：候補の輪郭　橙：補った短い継ぎ目　十字：タップした位置</p>`,
+      foot: `<button class="btn" data-close>閉じる</button>${accept ? '<button class="btn primary" data-trace-accept>候補を追加</button>' : ''}`,
+      onClose: () => resolve(false)
+    });
+    const canvas = m.el.querySelector('[data-trace-map]'), ctx = canvas.getContext('2d');
+    const buttons = [...m.el.querySelectorAll('[data-trace-stage]')];
+    const radius = candidate?.length
+      ? Math.min(10, Math.max(2, ...candidate.map(([a,b]) => Math.max(Math.abs(a-x),Math.abs(b-y)))) * 1.2)
+      : 5;
+    const k = 210 / radius, toX = v => 320+(v-x)*k, toY = v => 230-(v-y)*k;
+    const outline = (points, color) => {
+      if (!points?.length) return;
+      ctx.beginPath();
+      points.forEach(([a,b],i) => i ? ctx.lineTo(toX(a),toY(b)) : ctx.moveTo(toX(a),toY(b)));
+      ctx.closePath(); ctx.lineWidth = 3; ctx.strokeStyle = color; ctx.stroke();
+    };
+    const draw = () => {
+      buttons.forEach((button, i) => { button.classList.toggle('on', stage === i); button.setAttribute('aria-pressed', String(stage === i)); });
+      ctx.clearRect(0,0,640,460);
+      ctx.beginPath();
+      for (const [a,b,c,d] of layers[stage]) {
+        if (Math.max(a,c)<x-radius*1.55 || Math.min(a,c)>x+radius*1.55 ||
+            Math.max(b,d)<y-radius*1.15 || Math.min(b,d)>y+radius*1.15) continue;
+        ctx.moveTo(toX(a),toY(b)); ctx.lineTo(toX(c),toY(d));
+      }
+      ctx.strokeStyle = '#596575'; ctx.lineWidth = 1; ctx.stroke();
+      outline(existing, '#175a98'); outline(candidate, '#087950');
+      if (stage === 2) {
+        ctx.beginPath();
+        for (const {x1,y1,x2,y2} of joins) {
+          ctx.moveTo(toX(x1),toY(y1)); ctx.lineTo(toX(x2),toY(y2));
+          ctx.moveTo(toX(x2) + 4,toY(y2)); ctx.arc(toX(x2),toY(y2),4,0,Math.PI*2);
+        }
+        ctx.strokeStyle = '#bd4c00'; ctx.lineWidth = 3; ctx.stroke();
+      }
+      ctx.beginPath(); ctx.moveTo(313,230); ctx.lineTo(327,230);
+      ctx.moveTo(320,223); ctx.lineTo(320,237);
+      ctx.strokeStyle = '#1b1e25'; ctx.lineWidth = 2; ctx.stroke();
+    };
+    buttons.forEach((button, i) => { button.onclick = () => { stage = i; draw(); }; });
+    const add = m.el.querySelector('[data-trace-accept]');
+    if (add) add.onclick = () => { resolve(true); m.close(); };
+    draw();
+  });
+}

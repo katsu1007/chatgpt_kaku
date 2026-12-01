@@ -32,3 +32,13 @@ test('the graph receives no lines whose endpoints cross the selected plan bounda
   assert.deepEqual(linesInSheet([...near, ...crossing], [0,0,2,2]), near);
   assert.equal(graphRoomAt(near, 0.5, 1).candidate.area, 4);
 });
+
+test('a 20 mm collinear discontinuity is traceable and a doorway is not closed', () => {
+  const withGap = gap => [[0,0,2,0],[2+gap,0,4,0],[4,0,4,3],[4,3,0,3],[0,3,0,0]];
+  const result = graphRoomAt(withGap(0.02),1,1);
+  assert.equal(result.candidate.area,12);
+  assert.equal(result.joins.length,1);
+  assert.equal(result.inputLines.length,5);
+  assert.equal(graphRoomAt(withGap(0.8),1,1).candidate,null);
+  assert.equal(graphRoomAt(withGap(0.8),1,1).joins.length,0);
+});
