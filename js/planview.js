@@ -245,8 +245,13 @@ export function planView(box, plan, opt = {}) {
       return;
     }
     if (pts.size === 1) {
-      const dx = e.clientX - prev[0], dy = e.clientY - prev[1];
-      if (Math.abs(dx) + Math.abs(dy) > 0) { if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 10) moved = true; const s = toUser(0, 0)[2]; vb[0] -= dx * s; vb[1] -= dy * s; set(); }
+      const origin = moved ? prev : downAt;
+      const dx = e.clientX - origin[0], dy = e.clientY - origin[1];
+      if ((!moved && Math.hypot(dx, dy) <= 10) || (!dx && !dy)) return;
+      moved = true;
+      const s = toUser(0, 0)[2];
+      vb[0] -= dx * s; vb[1] -= dy * s;
+      set();
     } else if (pts.size === 2 && startVb && startDist > 0) {
       moved = true;
       const [a, b] = [...pts.values()]; const d = Math.hypot(a[0] - b[0], a[1] - b[1]);

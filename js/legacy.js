@@ -28,12 +28,24 @@ export function getReader() {
   return readerPromise;
 }
 
+// Imports and lighting share an iframe whose CAD state is mutable.
+let readerQueue = Promise.resolve();
+function throughReader(task) {
+  const current = readerQueue.then(task);
+  readerQueue = current.catch(() => {});
+  return current;
+}
+
 const wait = (fn, ms) => new Promise(res => { const t0 = Date.now(); const t = setInterval(() => { let v; try { v = fn(); } catch (e) { v = null; } if (v || Date.now() - t0 > ms) { clearInterval(t); res(v); } }, 100); });
 
 /* JWW・DXF を読んで、図面（区画）・器具・ドア・開口を返す。
  * 前のKAKUの変数（KAKU_plan・current・data など）は let で宣言されていて window から見えないので、
  * 前のKAKUの中で式を評価して読み書きする（W.eval） */
-export async function readWithFixtures(file, opt = {}) {
+export function readWithFixtures(file, opt = {}) {
+  return throughReader(() => readWithFixturesNow(file, opt));
+}
+
+async function readWithFixturesNow(file, opt) {
   /* 進み具合を画面に出す（opt.step）。出した後、画面が描き直せるように少しだけ待つ */
   const step = async msg => { if (!opt.step) return; try { opt.step(msg); } catch (e) { /* 表示だけなので続ける */ }
     await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0))); };
@@ -162,7 +174,11 @@ export function roomOpenRuns(faceIds, plan, open) {
  * そのまま使う。前のKAKUで何度も確かめてきた並び方を、作り直してずらさないため。
  * faces: [{i, poly}]、fixtures: 図面の器具（細い通路の真ん中を決めるのに使う）
  * pitchOf(face, pitch): 照度が足りない時に間隔を詰めるかどうかを決める（need を返す）。戻り値は面ごとの点 */
-export async function oldFaceLights(faces, fixtures, { base = 2, need = () => 0 } = {}) {
+export function oldFaceLights(faces, fixtures, options) {
+  return throughReader(() => oldFaceLightsNow(faces, fixtures, options));
+}
+
+async function oldFaceLightsNow(faces, fixtures, { base = 2, need = () => 0 } = {}) {
   const W = await getReader();
   W.__kxFx = (fixtures || []).filter(x => x && x.b).map(x => ({ t: oldType(x.t), b: x.b.slice() }));
   const keep = W.eval('KAKU_fix');

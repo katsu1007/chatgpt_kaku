@@ -481,9 +481,9 @@ table.basis th:first-child { text-align: left; }
 .dwg-fs #dwgView .pv { height: 100% !important; }
 .dwg-fs #dwgBar { margin: 0 !important; flex: none; height: 26vh; max-height: 26vh; align-content: flex-start; overflow: auto; font-size: 13px; }
 .dwg-fs #dwgBar .btn { min-height: 38px; padding: 0 10px; }
-body.dwg-fs-on { overflow: hidden; }
-.dwg-fs-on .toast { z-index: 3050; }
-.dwg-fs-on .modal-bg { z-index: 3100; }
+body:has(#dwgEdit.dwg-fs) { overflow: hidden; }
+body:has(#dwgEdit.dwg-fs) .toast { z-index: 3050; }
+body:has(#dwgEdit.dwg-fs) .modal-bg { z-index: 3100; }
 .dwg-fs .dwg-fs-hide { display: none !important; }
 .dwg-fs [data-sheetzoom], .dwg-fs [data-sheet] { min-height: 32px !important; }
 .dwg-fs .dwg-sheets { flex-wrap: nowrap !important; overflow-x: auto; }

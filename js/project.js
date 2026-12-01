@@ -247,10 +247,11 @@ function elecRow(p) {
     ${E && E.summary ? '<button class="btn sm ghost danger" data-act="elecOff">入れた分を外す</button>' : ''}</div>`;
 }
 /* 図面を全画面で編集する（プレビューの右上のボタン）。描き直しても全画面のまま */
-let dwgFs = false;
 /* 図面の作業の状態（モード・照明の道具・拡大）。上の矢印（案件全体の元に戻す・やり直す）は画面を作り直すので、
  * 作り直した後も同じモード・同じ拡大のまま続けられるように、作り直す前の状態をここから読む（かつ「照明で戻す・進むを押すと全体に戻る」） */
 let workNow = null;
+const drawingImports = new Set();
+const lightingJobs = new WeakSet();
 function openingReviewRow(room) {
   const review = openingReview(room);
   if (!review.count) return '';
@@ -266,7 +267,7 @@ const DRAWING_TOOLS = [
 ];
 const drawingToolNames = new Map(DRAWING_TOOLS);
 
-function drawingCard(p) {
+function drawingCard(p, dwgFs) {
   const d = p.drawing;
   if (!d || !d.plan) return `<div class="card" style="margin-bottom:14px"><div class="row"><div style="flex:1;min-width:220px"><h2>図面から部屋を作る</h2>
       <div class="sub" style="margin:0">JWW・DXF・PDF の図面を読み込むと、部屋の区画が自動で見つかります。区画をタップして部屋にしてください。写真やスキャンしたPDFは、下に敷いて角をなぞって拾えます。</div></div>
@@ -615,6 +616,7 @@ function snapPt(plan, x, y, tol) {
 }
 
 function stepRooms(ctx) {
+  let dwgFs = false;
   const { p, body, refresh } = ctx;
   const sel = new Set();
   let view = null;
@@ -953,8 +955,8 @@ function stepRooms(ctx) {
       : '<span class="small muted">区画をタップして部屋を選択</span>';
   };
   /* コンセントを器具に合わせて置く（自分で置いた物は残す）。「反対側へ」にした器具は器具の真ん中で反対側 */
-  const placeOutlets = () => {
-    const d = p.drawing, item = lset.out || 'e-cone';
+  const placeOutlets = (item = lset.out || 'e-cone') => {
+    const d = p.drawing;
     const pts = (d.fixtures || []).map(x => { const q = x.out || outFallback(x); if (!q || !x.flip || !x.b) return q; const hor = x.back === 'N' || x.back === 'S';
       return hor ? [r3(x.b[0] + x.b[2] - q[0]), q[1]] : [q[0], r3(x.b[1] + x.b[3] - q[1])]; }).filter(Boolean);
     d.outlets = (d.outlets || []).filter(o => !o.auto).concat(pts.map(q => ({ id: uid('O'), x: q[0], y: q[1], item, auto: true })));
@@ -1151,7 +1153,8 @@ function stepRooms(ctx) {
         touch(p); rebaseUndo(p);
       } else d.officeRepair = 2;
     }
-    body.innerHTML = drawingCard(p) + `<div class="rooms">${p.rooms.map((r, i) => roomCard(r, i, p)).join('') || `<div class="card empty"><b>まだ部屋がありません</b>下のボタンで部屋を足してください。</div>`}</div>
+    if (!d?.plan) dwgFs = false;
+    body.innerHTML = drawingCard(p, dwgFs) + `<div class="rooms">${p.rooms.map((r, i) => roomCard(r, i, p)).join('') || `<div class="card empty"><b>まだ部屋がありません</b>下のボタンで部屋を足してください。</div>`}</div>
       <div class="addbar" style="margin-top:12px"><button class="btn primary" id="addRoom">${icon('plus')}部屋を足す</button>
       </div>`;
     const keepV = view && view.keep ? view.keep() : keep0; keep0 = null;   // 描き直しても拡大・位置をそのままに（かつ「戻す・進むを押すと全体に戻る」）
@@ -1383,13 +1386,19 @@ function stepRooms(ctx) {
     const fi = body.querySelector('#dwgFile');
     if (fi) fi.onchange = async e => {
       const files = [...e.target.files]; if (!files.length) return;
-      if (p.drawing && p.rooms.some(r => r.src === 'plan') && !(await ask('図面を読み直しますか？', '今の図面から作った部屋は残りますが、図面とのつながりは外れます。', { ok: '読み直す' }))) { e.target.value = ''; return; }
+      if (drawingImports.has(p.id)) {
+        e.target.value = '';
+        toast('この案件は図面を読み込み中です');
+        return;
+      }
+      drawingImports.add(p.id);
       const st = body.querySelector('#dwgStatus');
       /* 読み込み中の表示：くるくる（計算で画面が止まっていても回る）と、今どの段階か */
       const t0 = Date.now();
       const showStep = msg => { if (!st) return; st.innerHTML = `<span class="kspin" aria-hidden="true"></span><span>${esc(msg)}…</span><span class="muted">（${Math.round((Date.now() - t0) / 1000)}秒）</span><div class="small muted">大きい図面は少し時間がかかります。そのままお待ちください。</div>`; };
-      showStep('図面を読み込んでいます');
       try {
+        if (p.drawing && p.rooms.some(r => r.src === 'plan') && !(await ask('図面を読み直しますか？', '今の図面から作った部屋は残りますが、図面とのつながりは外れます。', { ok: '読み直す' }))) return;
+        showStep('図面を読み込んでいます');
         const cad = files.find(f => /\.(jww|jwc|dxf)$/i.test(f.name));
         let res;
         const pic = !cad && files.find(f => /^image\//.test(f.type) || /\.(png|jpe?g|heic|webp|gif)$/i.test(f.name));
@@ -1405,6 +1414,7 @@ function stepRooms(ctx) {
             } catch (e2) { console.warn('線の役割を見分けられませんでした', e2); return []; } } });
           orderFacesOf(res.plan); res.plan.order = 2;
         } else res = await importDrawing(files);
+        if (findProject(p.id) !== p) return;
         if (!res.plan || (!res.plan.faces.length && !res.plan.segs?.length)) { const msg = res.message || '部屋の区画が見つかりませんでした'; if (st) st.textContent = msg;
           const img = !cad && files.find(f => /\.(pdf|png|jpe?g|heic|webp|gif)$/i.test(f.name) || /^image\/|pdf/.test(f.type));
           if (img && await ask('区画が見つかりませんでした', 'この図を下に敷いて、部屋の角をなぞって拾いますか？（写真・スキャンのPDFは、なぞって拾えます）', { ok: 'なぞって拾う' })) { openSk(img); return; }
@@ -1431,11 +1441,16 @@ function stepRooms(ctx) {
             if (f2.xc !== undefined) delete f2.xc;
             const k2 = String(f2.i), r1 = O1[String(f1.i)]; if (r1 && r1.length) op2[k2] = r1; else delete op2[k2]; });
           p.drawing.v2 = { faces: P2.faces, open: op2, openDrop: drop, same, roles: res.roles || {}, single: res.single || 0, analysis: analyzeFrame({ segs: res.longSegs && res.longSegs.length ? res.longSegs : res.plan.segs, faces: P2.faces, texts: res.texts || [], fixtures: res.fixtures || [], doors: res.doorList || [], shapes: true }) }; } catch (e2) { console.warn('探し直した区画の解析に失敗', e2); } }
-        sel.clear(); touch(p); draw();
+        sel.clear(); touch(p);
+        if (body.isConnected) draw();
+        else if (state.route?.name === 'project' && state.route.id === p.id && state.route.step === 2) go(location.hash);
         toast(`区画を ${res.plan.faces.length} 個${cad ? `、器具を ${res.fixtures.filter(x => x.t !== 'other').length} 個` : ''}見つけました`);
       } catch (err) {
         if (st) st.textContent = '読み込めませんでした：' + err.message;
         toast('図面を読み込めませんでした：' + err.message, { bad: true });
+      } finally {
+        drawingImports.delete(p.id);
+        e.target.value = '';
       }
     };
     $('#addRoom').onclick = () => {
@@ -1515,7 +1530,7 @@ function stepRooms(ctx) {
   });
   body.addEventListener('click', async e => {
     const fsb = e.target.closest('[data-act="dwgFs"]');
-    if (fsb) { dwgFs = !dwgFs; document.body.classList.toggle('dwg-fs-on', dwgFs); draw(); return; }
+    if (fsb) { dwgFs = !dwgFs; draw(); return; }
     const sz = e.target.closest('[data-sheetzoom]');
     if (sz) { sheetZoom = sz.dataset.sheetzoom; const x = sheetsOf(p.drawing).find(q => q.key === sheetZoom); if (view && view.zoomTo) view.zoomTo(x ? x.box : null); return; }
     const mb = e.target.closest('[data-mode]');
@@ -1593,6 +1608,8 @@ function stepRooms(ctx) {
         lset.pitch = Math.max(0.9, Math.min(6, Number($('#lPitch', body).value) || 2));
         const withOut = !!da.dataset.out;
         const d = p.drawing, pr = p.rooms.filter(r => r.src === 'plan'), own = owner();
+        if (lightingJobs.has(d)) { toast('照明を並べています…'); return; }
+        const plan = d.plan, sheetUse = d.sheetUse, settings = { ...lset };
         /* 並べる所：部屋（部屋の区画をまとめて）と、部屋にしていない区画（0.6㎡以上） */
         let groups;
         /* 部屋にしていない区画のうち、照明を並べない所：
@@ -1609,20 +1626,41 @@ function stepRooms(ctx) {
           .filter(group => group.faces.length);
         const facesOf = new Set(groups.flatMap(g => g.faces));
         const skipSet = new Set(lset.room !== 'faces' ? [] : d.plan.faces.filter(f => !own.has(f.i) && f.area >= 0.6 && !freeFaces.includes(f)).map(f => f.i));
-        d.lights = (d.lights || []).filter(x => x.room ? !groups.some(g => g.r && g.r.id === x.room) : !(x.auto && skipSet.has(x.face)) && !d.plan.faces.some(f => facesOf.has(f.i) && pip(x.x, x.y, f.poly)));
-        let n = 0;
-        (async () => {
+        lightingJobs.add(d);
+        da.disabled = true;
+        const additions = [];
+        try {
           toast('照明を並べています…');
           for (const g of groups) {
-            if (g.r) { g.r.lightUse = lset.use; g.r.lightLm = lset.lm; }
-            const ch = (g.r && Number(g.r.h)) || planCH(d.plan) || opts().ceilH;
-            const faces = g.faces.map(i => d.plan.faces.find(z => z.i === i)).filter(Boolean);
-            const res = await oldFaceLights(faces, d.fixtures, { base: lset.use ? lset.pitch : pitchFor(ch, lset.pitch), need: f => lset.use ? needCount(f.poly, ch, lset.use, lset.lm) : 0 });
-            res.forEach(o => o.pts.forEach(q => { d.lights.push({ id: uid('L'), x: q[0], y: q[1], item: lset.item, room: g.r ? g.r.id : null, face: g.r ? undefined : o.i, auto: true }); n++; }));
+            const ch = (g.r && Number(g.r.h)) || planCH(plan) || opts().ceilH;
+            const faces = g.faces.map(i => plan.faces.find(z => z.i === i)).filter(Boolean);
+            const res = await oldFaceLights(faces, d.fixtures, {
+              base: settings.use ? settings.pitch : pitchFor(ch, settings.pitch),
+              need: f => settings.use ? needCount(f.poly, ch, settings.use, settings.lm) : 0
+            });
+            for (const face of res) for (const [x, y] of face.pts) additions.push({
+              id: uid('L'), x, y, item: settings.item, room: g.r ? g.r.id : null,
+              face: g.r ? undefined : face.i, auto: true
+            });
           }
-          const no = withOut ? placeOutlets() : 0;
-          syncDemoLines(p); touch(p); paintSel(); toast(`照明 ${n} 台${withOut ? `・コンセント ${no} 個` : ''}を並べました。スイッチと配線も明細に入れました${skipped ? `（図面の枠・表・使わない図など ${skipped} か所には並べていません）` : ''}`, { ms: 4000 });
-        })().catch(e => showError(e));
+          if (findProject(p.id) !== p || p.drawing !== d || d.plan !== plan || d.sheetUse !== sheetUse ||
+              groups.some(group => group.r && !p.rooms.includes(group.r))) return;
+          const keep = (d.lights || []).filter(light => light.room
+            ? !groups.some(group => group.r && group.r.id === light.room)
+            : !(light.auto && skipSet.has(light.face)) &&
+              !plan.faces.some(face => facesOf.has(face.i) && pip(light.x, light.y, face.poly)));
+          d.lights = [...keep, ...additions];
+          for (const { r } of groups) if (r) { r.lightUse = settings.use; r.lightLm = settings.lm; }
+          const no = withOut ? placeOutlets(settings.out || 'e-cone') : 0;
+          syncDemoLines(p); touch(p);
+          if (body.isConnected) paintSel();
+          toast(`照明 ${additions.length} 台${withOut ? `・コンセント ${no} 個` : ''}を並べました。スイッチと配線も明細に入れました${skipped ? `（図面の枠・表・使わない図など ${skipped} か所には並べていません）` : ''}`, { ms: 4000 });
+        } catch (error) {
+          showError(error.message || String(error));
+        } finally {
+          lightingJobs.delete(d);
+          da.disabled = false;
+        }
         return;
       }
       if (a === 'cutCancel') { cutA = null; paintSel(); return; }
