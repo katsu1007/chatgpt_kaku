@@ -259,6 +259,13 @@ function openingReviewRow(room) {
     扉のない開口 ${review.count}件（計 ${fmt(review.width, 2)}m）を控除から外す${review.suspicious ? '・要確認（周長の30%以上）' : ''}
   </label>`;
 }
+const DRAWING_TOOLS = [
+  ['meas', '測る'], ['rescue', '区画を探し直す'], ['furniture', '家具まわりを比較'],
+  ['light', '照明・配線'], ['fix', '器具を直す'], ['place', '器具を置く'],
+  ['wall', '壁の解体・仕上げ'], ['cut', 'カッター']
+];
+const drawingToolNames = new Map(DRAWING_TOOLS);
+
 function drawingCard(p) {
   const d = p.drawing;
   if (!d || !d.plan) return `<div class="card" style="margin-bottom:14px"><div class="row"><div style="flex:1;min-width:220px"><h2>図面から部屋を作る</h2>
@@ -269,14 +276,28 @@ function drawingCard(p) {
       <div class="small muted" id="dwgStatus" style="margin-top:8px"></div>${elecRow(p)}</div>`;
   return `<div class="card" style="margin-bottom:14px">
     <div class="row" style="margin-bottom:10px"><div style="flex:1;min-width:200px"><h2>${icon('layers').replace('<svg', '<svg style="width:18px;height:18px;vertical-align:-3px"')} ${esc(d.fileName || '図面')}</h2>
-      <div class="sub" style="margin:0">区画 ${d.plan.faces.length} 個${planCH(d.plan) ? `・図面の天井高 ${planCH(d.plan)}m` : ''}。区画をタップして選び、下のボタンで部屋にしてください。</div></div>
-      ${d.fixtures ? `<button class="btn sm primary" data-act="open3d">${icon('cube')}3Dで見る</button>` : ''}
-      ${d.sketch ? `<button class="btn sm" data-act="sketch">${icon('grid')}間取りを直す</button>` : ''}
-      ${sheetsOf(d).filter(s => s.kind !== 'table').length >= 2 ? '<button class="btn sm" data-act="sheetCompare">同じ階の図を重ねる</button>' : ''}<button class="btn sm" data-act="pdfCompare">改訂図を比較</button><button class="btn sm" data-act="cadOut">${icon('down')}JWW・DXF</button>
-      <label class="btn sm" style="cursor:pointer">${icon('up')}読み直す<input type="file" id="dwgFile" accept="${DWG_ACCEPT}" hidden></label>
-      <button class="btn sm ghost danger" data-act="dwgClear">${icon('trash')}図面を消す</button></div>
+      <div class="sub" style="margin:0">区画 ${d.plan.faces.length} 個${planCH(d.plan) ? `・図面の天井高 ${planCH(d.plan)}m` : ''}</div></div>
+      </div>
     <div id="dwgEdit" class="${dwgFs ? 'dwg-fs' : ''}"><div class="dwg-fs-head"><b class="small" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name || '図面')}</b><button class="btn sm" data-act="dwgFs">${icon('shrink')}全画面をやめる</button></div>
-    <div class="seg" id="dwgMode" style="margin-bottom:8px"><button data-mode="room">部屋を作る</button><button data-mode="rescue">区画を探し直す</button>${d.v2?.faces?.length ? '<button data-mode="furniture">家具まわりを比較</button>' : ''}<button data-mode="fix">器具を直す</button><button data-mode="wall">壁の解体・仕上げ</button><button data-mode="cut">カッター</button><button data-mode="light">照明・配線</button><button data-mode="place">器具を置く</button><button data-mode="meas">測る</button></div>
+    <div id="dwgMode">
+      <details class="dwg-tools">
+        <summary class="btn sm">図面ツール</summary>
+        <div class="dwg-tool-list">
+          ${DRAWING_TOOLS.filter(([key]) => key !== 'furniture' || d.v2?.faces?.length)
+            .map(([key, label]) => `<button type="button" class="btn sm" data-mode="${key}">${label}</button>`).join('')}
+          ${d.fixtures ? '<button class="btn sm" data-act="open3d">3Dで見る</button>' : ''}
+          ${d.sketch ? '<button class="btn sm" data-act="sketch">間取りを直す</button>' : ''}
+          ${sheetsOf(d).filter(sheet => sheet.kind !== 'table').length >= 2 ? '<button class="btn sm" data-act="sheetCompare">同じ階の図を重ねる</button>' : ''}
+          <button class="btn sm" data-act="pdfCompare">改訂図を比較</button>
+          <button class="btn sm" data-act="cadOut">JWW・DXFを書き出す</button>
+          <label class="btn sm">図面を読み直す<input type="file" id="dwgFile" accept="${DWG_ACCEPT}"></label>
+          <button class="btn sm danger" data-act="dwgClear">図面を消す</button>
+          <button class="btn sm" data-act="selRest">未登録の区画を全部選ぶ</button>
+          <button class="btn sm" data-act="dimensionReview" hidden>寸法線か確認</button>
+        </div>
+      </details>
+      <div class="row dwg-active-tool" hidden><span class="small" id="dwgActiveTool" role="status"></span><button class="btn sm primary" type="button" data-mode="room">完了</button></div>
+    </div>
     ${oldReadRow(d)}${sheetRow(d)}<div id="dwgView"></div>${sheetNotes(d)}${titleRow(p)}
     <div class="addbar" style="margin-top:10px" id="dwgBar"></div></div>
     <div id="dwgDemo"></div>
@@ -783,7 +804,15 @@ function stepRooms(ctx) {
   let rescuePreview = null;
   const paintSel = () => {
     if (!p.drawing || !p.drawing.plan) return;
-    $$('#dwgMode button', body).forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+    const activeTool = body.querySelector('.dwg-active-tool');
+    activeTool.hidden = mode === 'room';
+    activeTool.querySelector('#dwgActiveTool').textContent = drawingToolNames.get(mode) || '';
+    body.querySelector('[data-act="selRest"]').hidden = mode !== 'room' || sel.size > 0;
+    body.querySelector('[data-act="dimensionReview"]').hidden = mode !== 'room' ||
+      !Object.values(faceMarks() || {}).some(mark => mark.type === 'dimension');
+    body.querySelectorAll('.dwg-tool-list [data-mode]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+    });
     /* 部屋を作るで区画を選んでいる間は、選んだ区画の中の「囲まれた所」（机・棚など）を先に見せる（部屋にした後で分かるのではなく、決める前に） */
     let selHoles = '';
     if (mode === 'room' && sel.size) { const key = [...sel].sort((a, b) => a - b).join(','); if (key !== selGeoKey) { selGeoKey = key; selGeo = geoOf(withJoined([...sel])); }
@@ -911,8 +940,8 @@ function stepRooms(ctx) {
     if (fl) fl.innerHTML = [...p.drawing.plan.faces].sort((a, b) => a.no - b.no).map(f => `<button data-face="${f.i}" class="${sel.has(f.i) ? 'on' : ''} ${own.has(f.i) && !sel.has(f.i) ? 'used' : ''}">区画${f.no}${f.name ? ' ' + esc(f.name) : ''} ${Math.round(f.area * 100) / 100}㎡</button>`).join('');
     const bar = body.querySelector('#dwgBar');
     if (bar) bar.innerHTML = sel.size
-      ? `<span class="small"><b>${sel.size} 区画</b>を選んでいます${selGeo ? `（床 ${Math.round((selGeo.area - (selGeo.holes && !holesOn ? selGeo.holes.area : 0)) * 100) / 100}㎡）` : ''}。続けてタップで足す・もう一度で外す。</span>${selGeo && selGeo.holes ? `<label class="row small" style="gap:6px;width:100%;cursor:pointer"><input type="checkbox" data-holes ${holesOn ? 'checked' : ''} style="width:20px;height:20px">中の机・棚などで囲まれた所 ${selGeo.holes.area}㎡ も床に入れる（図面で橙に塗った所）</label>` : ''}<span class="spacer"></span><button class="btn primary" data-act="mkOne">${icon('check')}終了：1部屋にする</button>${sel.size > 1 ? `<button class="btn" data-act="mkEach">1区画ずつ部屋にする</button>` : ''}<button class="btn" data-act="selSame" title="選んだ区画と同じ広さ・同じ周りの長さの区画（トイレのブースなど）を、まとめて選びます">同じ大きさの区画も選ぶ</button>${[...sel].some(i => own.has(i)) ? `<button class="btn" data-act="unassign">部屋から外す</button>` : ''}<button class="btn" data-act="faceJoin" title="棚や机で割れた小さい区画を、接している長さがいちばん長い隣の区画（部屋）の床に入れます">隣の部屋にまとめる</button><button class="btn" data-act="faceOff" title="部屋ではない所（表・家具・外など）を、灰色にして数えないようにします">区画ではない</button>${[...sel].some(i => (p.drawing.faceOff || {})[i] || (p.drawing.faceJoin || {})[i] != null) ? `<button class="btn" data-act="faceBack">元に戻す</button>` : ''}<button class="btn ghost" data-act="selClear">選ぶのをやめる</button>`
-      : `<span class="small muted">部屋にする区画を順番にタップして、選び終わったら「終了」。そのまま床・壁・天井の仕上げを決められます。</span><span class="spacer"></span><button class="btn sm" data-act="selRest">まだ部屋にしていない区画を全部選ぶ</button> ${Object.values(faceMarks() || {}).some(mark => mark.type === 'dimension') ? '<button class="btn sm" data-act="dimensionReview">寸法線か確認</button>' : ''}`;
+      ? `<span class="small"><b>${sel.size} 区画</b>を選んでいます${selGeo ? `（床 ${Math.round((selGeo.area - (selGeo.holes && !holesOn ? selGeo.holes.area : 0)) * 100) / 100}㎡）` : ''}。続けてタップで足す・もう一度で外す。</span>${selGeo && selGeo.holes ? `<label class="row small" style="gap:6px;width:100%;cursor:pointer"><input type="checkbox" data-holes ${holesOn ? 'checked' : ''} style="width:20px;height:20px">中の机・棚などで囲まれた所 ${selGeo.holes.area}㎡ も床に入れる（図面で橙に塗った所）</label>` : ''}<span class="spacer"></span><button class="btn primary" data-act="mkOne">${icon('check')}部屋にする</button><details class="dwg-selection-tools"><summary class="btn">選択の操作</summary><div class="row">${sel.size > 1 ? `<button class="btn" data-act="mkEach">1区画ずつ部屋にする</button>` : ''}<button class="btn" data-act="selSame" title="選んだ区画と同じ広さ・同じ周りの長さの区画（トイレのブースなど）を、まとめて選びます">同じ大きさの区画も選ぶ</button>${[...sel].some(i => own.has(i)) ? `<button class="btn" data-act="unassign">部屋から外す</button>` : ''}<button class="btn" data-act="faceJoin" title="棚や机で割れた小さい区画を、接している長さがいちばん長い隣の区画（部屋）の床に入れます">隣の部屋にまとめる</button><button class="btn" data-act="faceOff" title="部屋ではない所（表・家具・外など）を、灰色にして数えないようにします">区画ではない</button>${[...sel].some(i => (p.drawing.faceOff || {})[i] || (p.drawing.faceJoin || {})[i] != null) ? `<button class="btn" data-act="faceBack">元に戻す</button>` : ''}<button class="btn ghost" data-act="selClear">選択を解除</button></div></details>`
+      : '<span class="small muted">区画をタップして部屋を選択</span>';
   };
   /* コンセントを器具に合わせて置く（自分で置いた物は残す）。「反対側へ」にした器具は器具の真ん中で反対側 */
   const placeOutlets = () => {
@@ -1061,6 +1090,13 @@ function stepRooms(ctx) {
     toast(od + og ? `${n} 部屋を作りました。図面のドア ${od} か所・開口 ${og} か所を壁の面積から引きました` : `${n} 部屋を作りました`, { ms: 5000 });
     openRoomFin(p, made.map(r => r.id), { title: n > 1 ? `${n} 部屋の仕上げ（同じにする）` : `「${made[0].name}」の仕上げ`, onDone: () => { syncWaste(p); touch(p); draw(); } });
   };
+  const startDrawingTool = tool => {
+    mode = tool;
+    psel = null; pfaces.clear(); psegs.clear(); fsel = -1; addAt = null;
+    cutA = null; linkSel = null; wsel.clear(); wpts.length = 0;
+    if (mode !== 'meas') { meas.pts = []; meas.redo = []; }
+    paintSel();
+  };
   const draw = () => {
     /* 解析の作りを直した後に開いた図面は、覚えておいた文字・線から解析を作り直す（読み直さなくても図の分け方・工事名称が出る） */
     { const d = p.drawing; if (d && d.plan && d.analysis && d.src2 && d.analysis.ver !== R2VER) { try {
@@ -1100,10 +1136,14 @@ function stepRooms(ctx) {
       const pickBounds = sheetMarks(p.drawing);
       view = planView(body.querySelector('#dwgView'), p.drawing.plan, {
         pickFace: face => !blockedFace(face.i, pickBounds),
-        onEmptyTap: () => toast('部屋の区画が見つかりません。「区画を探し直す」で壁の内側を指定できます'),
+        onEmptyTap: () => toast('この場所には区画が見つかりません', {
+          action: '区画を探し直す',
+          onAction: () => { if (body.isConnected && mode === 'room') startDrawingTool('rescue'); },
+          ms: 5000
+        }),
         keep: keepV,
         selected: () => sel, owner, fixtures: fxList, bg: p.drawing.bg && p.sketch && p.sketch.img ? { ...p.sketch.img, s: p.drawing.bg.s } : null, fixSel: () => (mode === 'fix' ? fsel : -1), mode: () => mode, fixG: p.drawing.fixG || '', fixGd: p.drawing.fixGd || '',
-        extraTools: `<button class="iconbtn" data-act="dwgFs" title="${dwgFs ? '全画面をやめる' : '全画面で編集する'}" aria-label="${dwgFs ? '全画面をやめる' : '全画面で編集する'}">${icon(dwgFs ? 'shrink' : 'full')}</button>`,
+        extraTools: dwgFs ? '' : `<button class="iconbtn" data-act="dwgFs" title="全画面で編集する" aria-label="全画面で編集する">${icon('full')}</button>`,
         marks: () => faceMarks(),
         /* 部屋にした区画は、区画ごとの番号を消して、部屋に1つだけ名前と広さを出す（かつ「まとめたら細かい区画の数字消して真ん中にまとめた数字に」） */
         rooms: () => { const J = (p.drawing && p.drawing.faceJoin) || {}; return p.rooms.filter(r => r.src === 'plan' && (r.faces || []).length).map(r => {
@@ -1434,19 +1474,37 @@ function stepRooms(ctx) {
     const k = e.target.dataset.fx;
     if (k && fsel >= 0) { const x = fxList()[fsel]; if (!x) return; x[k] = e.target.value; x.edited = true; if (k === 'back' || k === 't') x.out = null; touch(p); paintSel(); }
   });
+  body.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    const tools = body.querySelector('.dwg-tools[open]');
+    if (!tools) return;
+    tools.open = false;
+    tools.querySelector('summary').focus();
+  });
   body.addEventListener('click', async e => {
     const fsb = e.target.closest('[data-act="dwgFs"]');
     if (fsb) { dwgFs = !dwgFs; document.body.classList.toggle('dwg-fs-on', dwgFs); draw(); return; }
     const sz = e.target.closest('[data-sheetzoom]');
     if (sz) { sheetZoom = sz.dataset.sheetzoom; const x = sheetsOf(p.drawing).find(q => q.key === sheetZoom); if (view && view.zoomTo) view.zoomTo(x ? x.box : null); return; }
     const mb = e.target.closest('[data-mode]');
+    const tools = e.target.closest('.dwg-tools');
+    const openTools = body.querySelector('.dwg-tools[open]');
+    if (openTools && !tools) openTools.open = false;
+    if (tools && e.target.closest('button[data-mode], button[data-act]')) {
+      tools.open = false;
+      tools.querySelector('summary').focus({ preventScroll: true });
+    }
     const ww = e.target.closest('[data-wway]');
     if (ww) { wway = ww.dataset.wway; wsel.clear(); wpts.length = 0; paintSel(); return; }
     const lt = e.target.closest('[data-ltool]');
     if (lt) { ltool = lt.dataset.ltool; linkSel = null; paintSel(); return; }
     const pw = e.target.closest('[data-pwhere]');
     if (pw) { pset.where = pw.dataset.pwhere; pfaces.clear(); psegs.clear(); psel = null; paintSel(); return; }
-    if (mb) { mode = mb.dataset.mode; psel = null; pfaces.clear(); psegs.clear(); fsel = -1; addAt = null; cutA = null; linkSel = null; wsel.clear(); wpts.length = 0; if (mode !== 'meas') { meas.pts = []; meas.redo = []; } paintSel(); return; }
+    if (mb) {
+      if (!tools) body.querySelector('.dwg-tools summary')?.focus({ preventScroll: true });
+      startDrawingTool(mb.dataset.mode);
+      return;
+    }
     const fb = e.target.closest('[data-face]');
     if (fb) { const i = +fb.dataset.face; if (blockedFace(i, sheetMarks(p.drawing))) return; if (sel.has(i)) sel.delete(i); else sel.add(i); paintSel(); return; }
     const da = e.target.closest('[data-act]');
