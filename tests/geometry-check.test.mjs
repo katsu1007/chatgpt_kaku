@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { addRoomOutlines, checkDxfLines, graphRoomAt } from '../js/geometry-check.js';
+import { dxf } from '../js/cad.js';
+
+const polygon = [[0,0],[4,0],[4,2],[2,2],[2,4],[0,4]];
+const closed = polygon.map((p,i) => [...p,...polygon[(i+1)%polygon.length]]);
+
+test('graph rescue reads a concave room and refuses an open or out-of-scope boundary', () => {
+  const result = graphRoomAt(closed, 1, 1);
+  assert.equal(result.candidate.area, 12);
+  assert.equal(result.candidate.points.length, 6);
+  assert.equal(graphRoomAt(closed.slice(1), 1, 1).candidate, null);
+  assert.equal(graphRoomAt(closed, 3, 3).candidate, null);
+  assert.equal(graphRoomAt(closed, 1, 1, [0,0,3,4]).candidate, null);
+});
+
+test('DXF preserves original geometry and verifies a separate room layer on re-read', () => {
+  const G = { lines: [[0.0001234,0,1,0,0]], texts: [{s:'検証\n室',x:1,y:1,h:2,layer:2}] };
+  assert.equal(addRoomOutlines(G, [{i:7, poly:polygon}], [{faces:[7,7]}]), 6);
+  assert.equal(G.lines[0][0], 0.0001234);
+  const bytes = dxf(G), checked = checkDxfLines(bytes,G.lines);
+  assert.equal(checked.count,7);
+  assert.equal(checked.ok,true);
+  assert.equal(checkDxfLines(bytes,G.lines.slice(1)).ok,false);
+  assert.match(new TextDecoder('shift_jis').decode(bytes), /検証 室/);
+});

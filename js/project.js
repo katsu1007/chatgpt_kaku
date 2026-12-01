@@ -1,3 +1,4 @@
+import { addRoomOutlines, checkDxfLines, graphRoomAt } from './geometry-check.js';
 import { openPdfCompare, openRollLayout, openWallSet } from './field-tools.js';
 import { dimensionFaceMarks, fixtureLabelAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
@@ -876,7 +877,7 @@ function stepRooms(ctx) {
           <span class="spacer"></span><label class="row small muted" style="gap:6px"><input type="checkbox" data-meas-cont ${meas.cont ? 'checked' : ''} style="width:20px;height:20px">続けて測る（合計・囲んだ広さを出す。区画にもできます）</label>
           <button class="btn sm" data-act="measBack" title="最後に打った点だけ消します" ${P.length ? '' : 'disabled'}>${icon('undo')}1つ戻す</button><button class="btn sm" data-act="measFwd" title="「1つ戻す」で消した点を戻します" ${meas.redo.length ? '' : 'disabled'}>${icon('redo')}1つ進む</button><button class="btn sm" data-act="measClear">全部やり直す</button>`;
       } else if (mode === 'rescue') {
-        bar.innerHTML = '<span class="small muted">拾えなかった部屋の内側をタップしてください。縦横の線で囲まれた四角形の候補を探します。</span>';
+        bar.innerHTML = '<span class="small muted">拾えなかった部屋の内側をタップしてください。別方式で壁線をつなぎ、閉じた輪郭を探します。</span>';
       } else {
         const fx = fxList();
         const hint = addAt ? fixtureLabelAt(p.drawing.src2?.texts || [], fx, ...addAt) : null;
@@ -1107,16 +1108,24 @@ function stepRooms(ctx) {
             const plan = drawing.plan;
             const containing = plan.faces.filter(face => face.poly?.length && pip(x, y, face.poly) && !drawing.faceOff?.[face.i])
               .sort((a, b) => a.area - b.area)[0];
-            const points = roomAtUnpickedPoint(plan.segs || [], x, y);
-            if (!points) { toast('四辺がつながる候補がありません。「測る」で壁の内側の角を指定できます'); return; }
-            const width = points[1][0] - points[0][0], height = points[3][1] - points[0][1];
-            if (containing && (owner().has(containing.i) || width * height >= containing.area * 0.85)) {
-              toast('ここには既存の区画があります。輪郭を指定する場合は「測る」を使ってください'); return;
+            const sheets = sheetsOf(drawing).filter(sheet => sheet.use && sheet.kind !== 'table' &&
+              x >= sheet.box[0] && x <= sheet.box[2] && y >= sheet.box[1] && y <= sheet.box[3]);
+            const scope = sheets.find(sheet => sheet.key === sheetZoom) || sheets[0];
+            const result = graphRoomAt(plan.segs || [], x, y, scope?.box);
+            const rectangle = result.candidate ? null : roomAtUnpickedPoint(plan.segs || [], x, y);
+            const fallback = rectangle && (!scope || rectangle.every(([px, py]) =>
+              px >= scope.box[0] && px <= scope.box[2] && py >= scope.box[1] && py <= scope.box[3])) ? rectangle : null;
+            const points = result.candidate?.points || fallback;
+            const counts = `読み込み ${result.input}本、周辺 ${result.local}本、閉じた輪郭 ${result.faces ?? '未計算'}件`;
+            if (!points) { toast(`${counts}。候補がありません。「測る」で壁の内側を指定できます`, { ms: 6000 }); return; }
+            const area = polyArea(points);
+            if (containing && (owner().has(containing.i) || area >= containing.area * 0.85)) {
+              toast(`${counts}。別方式の候補 ${fmt(area, 2)}㎡、既存区画 ${fmt(containing.area, 2)}㎡`, { ms: 6000 }); return;
             }
             rescuePreview = points;
             paintSel();
             const accepted = await ask('区画候補を追加しますか？',
-              `${fmt(width, 2)}m × ${fmt(height, 2)}m、床 ${fmt(width * height, 2)}㎡。四辺が実際の壁か、既存の区画と重ならないか確認してください。開口は部屋を作った後に確認してください。${containing ? ' 元の区画は拾い対象から外します。' : ''}`, { ok: '候補を追加' });
+              `床 ${fmt(area, 2)}㎡（${result.candidate ? '交点を使う区画エンジン' : '矩形の再探索'}）。${counts}。輪郭が実際の壁か、既存の区画と重ならないか確認してください。開口は部屋を作った後に確認してください。${containing ? ' 元の区画は拾い対象から外します。' : ''}`, { ok: '候補を追加' });
             rescuePreview = null;
             if (p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
             if (accepted) addManualFace(points, true, containing);
@@ -1258,7 +1267,7 @@ function stepRooms(ctx) {
             } catch (e2) { console.warn('線の役割を見分けられませんでした', e2); return []; } } });
           orderFacesOf(res.plan); res.plan.order = 2;
         } else res = await importDrawing(files);
-        if (!res.plan || !res.plan.faces.length) { const msg = res.message || '部屋の区画が見つかりませんでした'; if (st) st.textContent = msg;
+        if (!res.plan || (!res.plan.faces.length && !res.plan.segs?.length)) { const msg = res.message || '部屋の区画が見つかりませんでした'; if (st) st.textContent = msg;
           const img = !cad && files.find(f => /\.(pdf|png|jpe?g|heic|webp|gif)$/i.test(f.name) || /^image\/|pdf/.test(f.type));
           if (img && await ask('区画が見つかりませんでした', 'この図を下に敷いて、部屋の角をなぞって拾いますか？（写真・スキャンのPDFは、なぞって拾えます）', { ok: 'なぞって拾う' })) { openSk(img); return; }
           toast(msg, { bad: true }); return; }
@@ -1958,14 +1967,18 @@ async function cadExport(p) {
       G.texts.push({ s: r.name, x: cx, y: cy + 0.18, h: 4.5, deg: 0, layer: 2 }, { s: (Number(r.area) || 0).toFixed(2) + '㎡', x: cx, y: cy - 0.22, h: 3, deg: 0, layer: 2 });
     });
   }
+  const outlineCount = addRoomOutlines(G, d.plan.faces || [], p.rooms.filter(r => r.src === 'plan'));
   const base = (p.name || '間取り').replace(/[\\/:*?"<>|]/g, '_');
   const ch = await new Promise(res => {
-    const m = modal({ title: 'JWW・DXF で書き出す', body: `<p class="small muted" style="margin:0">壁の線・寸法・部屋の名前と面積を書き出します（文字は Shift_JIS）。JWW は縮尺 1/50 です。</p>`,
+    const m = modal({ title: 'JWW・DXF で書き出す', body: `<p class="small muted" style="margin:0">壁の線・寸法・部屋名・面積を書き出します。登録した区画の輪郭 ${outlineCount} 線は別レイヤーに収録します（文字は Shift_JIS）。JWW は縮尺 1/50 です。</p>`,
       foot: `<button class="btn" data-fmt="dxf">DXF</button><button class="btn primary" data-fmt="jww">JWW</button>`, onClose: () => res('') });
     m.el.querySelectorAll('[data-fmt]').forEach(b => { b.onclick = () => { res(b.dataset.fmt); m.el.remove(); }; });
   });
   if (!ch) return;
   const u8 = ch === 'jww' ? jwwBytes(G, 50) : dxfBytes(G);
+  if (ch === 'dxf' && !checkDxfLines(u8, G.lines).ok) {
+    toast('DXFを書き出した後の検査で線の座標・本数・レイヤーに違いがありました', { bad: true }); return;
+  }
   await share(new Blob([u8], { type: ch === 'jww' ? 'application/octet-stream' : 'application/dxf' }), base + '.' + ch);
   toast(`${ch.toUpperCase()} を書き出しました`);
 }

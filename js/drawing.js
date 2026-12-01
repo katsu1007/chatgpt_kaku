@@ -35,7 +35,7 @@ export async function importDrawing(files) {
   const eng = await getEngine();
   const res = await eng.importFiles(files);
   const P = eng.plan();
-  if (!P || !P.faces || !P.faces.length) {
+  if (!P || !P.faces || (!P.faces.length && !P.segs?.length)) {
     return { plan: null, message: (res && res.message) || '部屋の区画が見つかりませんでした' };
   }
   const plan = {
