@@ -48,3 +48,15 @@ test('dimension review protects narrow faces with room, fixture or door evidence
   assert.deepEqual(dimensionFaceMarks([face], labels, [{ t: 'toilet', b: [0, 0, 0.4, 0.5] }]), {});
   assert.deepEqual(dimensionFaceMarks([face], labels, [], [{ c: [0.4, 0.1] }]), {});
 });
+
+test('active plan wins in an overlapping border and mixed faces remain reviewable', () => {
+  const face = (i, x0, x1) => ({ i, cx: (x0 + x1) / 2, cy: 3,
+    poly: [[x0, 2], [x1, 2], [x1, 4], [x0, 4]] });
+  const sheets = [{ box: [0, 0, 12, 8], use: false, title: 'プラン③' },
+    { box: [9, 0, 21, 8], use: true, title: 'プラン⑤' }];
+  const marks = multiSheetFaceMarks([face(1, 9.5, 11), face(2, 4, 6), face(3, 8, 10), face(4, 7, 17)], sheets);
+  assert.equal(marks[1], undefined);
+  assert.equal(marks[2].type, 'sheet');
+  assert.equal(marks[3].type, 'sheet-overlap');
+  assert.equal(marks[4].type, 'sheet-boundary');
+});

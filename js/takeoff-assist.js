@@ -86,17 +86,21 @@ function containsBox(outer, inner, tolerance = 0) {
     outer[2] + tolerance >= inner[2] && outer[3] + tolerance >= inner[3];
 }
 
+function overlapBoxArea(a, b) {
+  return Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) *
+    Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+}
+
 export function multiSheetFaceMarks(faces, sheets) {
-  const plans = sheets.filter(sheet => sheet.kind !== 'table' &&
-    sheet.box?.length === 4 && sheet.box.every(Number.isFinite));
+  const valid = sheets.filter(sheet => sheet.box?.length === 4 && sheet.box.every(Number.isFinite));
+  const plans = valid.filter(sheet => sheet.kind !== 'table');
+  if (valid.length < 2) return {};
   const separated = plans.some(({ box: a }, i) => plans.slice(i + 1).some(({ box: b }) =>
-    Math.min(a[2], b[2]) - Math.max(a[0], b[0]) <= 0.05 ||
-    Math.min(a[3], b[3]) - Math.max(a[1], b[1]) <= 0.05));
-  if (!separated) return {};
+    overlapBoxArea(a, b) < 0.35 * Math.min(overlapBoxArea(a, a), overlapBoxArea(b, b))));
 
   const marks = {};
   for (const face of faces) {
-    if (face.hand || !face.poly || face.poly.length < 3) continue;
+    if (!face.poly || face.poly.length < 3) continue;
     const bounds = [Infinity, Infinity, -Infinity, -Infinity];
     for (const [x, y] of face.poly) {
       bounds[0] = Math.min(bounds[0], x);
@@ -107,9 +111,21 @@ export function multiSheetFaceMarks(faces, sheets) {
     if (!bounds.every(Number.isFinite)) continue;
     const matches = plans.filter(sheet => containsBox(sheet.box, bounds, 0.15));
     const wholeSheets = plans.filter(sheet => containsBox(bounds, sheet.box, 0.15));
-    if (!matches.length || wholeSheets.length) {
+    const active = matches.some(sheet => sheet.use !== false);
+    if (!face.hand && separated && (!matches.length || wholeSheets.length)) {
       marks[face.i] = { s: 'out', type: 'sheet-boundary', hide: true,
         why: wholeSheets.length ? '図全体を囲む外枠です' : '図の外側、または複数の図にまたがる範囲です' };
+      continue;
+    }
+    if (active) continue;
+    const off = valid.find(sheet => sheet.use === false &&
+      (containsBox(sheet.box, bounds, 0.15) ||
+        (face.cx >= sheet.box[0] && face.cx <= sheet.box[2] && face.cy >= sheet.box[1] && face.cy <= sheet.box[3])));
+    if (!off) continue;
+    if (plans.some(sheet => sheet.use !== false && overlapBoxArea(sheet.box, bounds) > 0)) {
+      marks[face.i] = { s: 'hold', type: 'sheet-overlap', why: '使用する図と使わない図にまたがっています。壁の内側を確認してください' };
+    } else {
+      marks[face.i] = { s: 'out', type: 'sheet', why: '使わない図（' + (off.title || '図 ' + (off.k + 1)) + '）の中です' };
     }
   }
   return marks;

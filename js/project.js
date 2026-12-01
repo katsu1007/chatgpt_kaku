@@ -322,12 +322,7 @@ export function sheetsOf(d) {
 }
 /* 使わない図の中の区画（区画の真ん中が図枠の中）に「除外」の印 */
 export function sheetMarks(d) {
-  const sheets = sheetsOf(d);
-  const out = multiSheetFaceMarks(d.plan.faces || [], sheets);
-  const off = sheets.filter(x => !x.use);
-  if (!off.length) return out;
-  (d.plan.faces || []).forEach(f => { const x = f.cx, y = f.cy; const sh = off.find(o => x >= o.box[0] && x <= o.box[2] && y >= o.box[1] && y <= o.box[3]); if (sh && !out[f.i]) out[f.i] = { s: 'out', type: 'sheet', why: `使わない図（${sh.title || `図 ${sh.k + 1}`}）の中です` }; });
-  return out;
+  return multiSheetFaceMarks(d.plan?.faces || [], sheetsOf(d));
 }
 /* 表題欄の工事名称（どちらの読み取りでも出す）。案件の名前と違う時だけ「案件の名前に入れる」 */
 /* 文字を覚えていない前の版の図面：図の分け方・工事名称は読み直さないと出ない。その事を先に知らせる（後で気付かないように） */
@@ -997,13 +992,14 @@ function stepRooms(ctx) {
     syncDemoLines(p); touch(p); draw(); toast(`${plan.faces.length} 部屋の間取りを図面にしました`);
     return true;
   } });
-  function addManualFace(points, rescued = false) {
+  function addManualFace(points, rescued = false, replace = null) {
     const P = points.map(q => [r3(q[0]), r3(q[1])]); if (P.length < 3) return;
     const area = r3(polyArea(P)); if (!(area > 0.05)) { toast('囲んだ広さが小さすぎます。角を3つ以上、ぐるっと一周するようにタップしてください', { bad: true }); return; }
     const peri = r3(P.reduce((s, q, k) => { const n = P[(k + 1) % P.length]; return s + Math.hypot(n[0] - q[0], n[1] - q[1]); }, 0));
     const old = p.drawing.plan, i = Math.max(-1, ...old.faces.map(f => f.i)) + 1, no = Math.max(0, ...old.faces.map(f => f.no || 0)) + 1;
     const face = { i, no, name: '', area, peri, ch: 0, poly: P, cx: r3(P.reduce((s, q) => s + q[0], 0) / P.length), cy: r3(P.reduce((s, q) => s + q[1], 0) / P.length), hand: true, ...(rescued ? { rescued: true } : {}) };
     p.drawing.plan = { ...old, faces: [...old.faces, face] };
+    if (replace) p.drawing.faceOff = { ...p.drawing.faceOff, [replace.i]: true };
     meas.pts = []; meas.redo = []; mode = 'room'; sel.clear(); sel.add(i);
     touch(p); resetUndo(p); draw();   // 区画を足すと図面の線（plan）が変わる。plan は元に戻すの控えに写していないので、ここが境目
     toast(`区画${no}（${fmt(area, 2)}㎡・周り ${fmt(peri, 2)}m）を足しました。選んであるので、そのまま「終了：1部屋にする」で部屋にできます（区画を足す前には「元に戻す」で戻せません）`, { ms: 6000 });
@@ -1012,8 +1008,8 @@ function stepRooms(ctx) {
   const makeRooms = each => {
     const plan = p.drawing.plan;
     const bounds = sheetMarks(p.drawing);
-    const ids = [...sel].filter(i => bounds[i]?.type !== 'sheet-boundary');
-    if (!ids.length) { toast('部屋にできる区画を選んでください'); return; }
+    const ids = [...sel].filter(i => bounds[i]?.type !== 'sheet-boundary' && bounds[i]?.type !== 'sheet-overlap');
+    if (!ids.length) { toast('図の境界にまたがる場合は「区画を探し直す」か「測る」で壁の内側を指定してください'); return; }
     /* 選んだ区画が別の部屋に入っていたら、その部屋から外す */
     p.rooms.forEach(r => {
       if (!r.faces) return;
@@ -1092,19 +1088,21 @@ function stepRooms(ctx) {
             if (rescuePreview) return;
             const drawing = p.drawing;
             const plan = drawing.plan;
-            if (plan.faces.some(face => face.poly?.length && pip(x, y, face.poly))) {
-              toast('ここには区画があります。「部屋を作る」で選んでください'); return;
-            }
+            const containing = plan.faces.filter(face => face.poly?.length && pip(x, y, face.poly) && !drawing.faceOff?.[face.i])
+              .sort((a, b) => a.area - b.area)[0];
             const points = roomAtUnpickedPoint(plan.segs || [], x, y);
-            if (!points) { toast('四辺がつながる候補がありません。「測る」で部屋の角を指定できます'); return; }
+            if (!points) { toast('四辺がつながる候補がありません。「測る」で壁の内側の角を指定できます'); return; }
             const width = points[1][0] - points[0][0], height = points[3][1] - points[0][1];
+            if (containing && (owner().has(containing.i) || width * height >= containing.area * 0.85)) {
+              toast('ここには既存の区画があります。輪郭を指定する場合は「測る」を使ってください'); return;
+            }
             rescuePreview = points;
             paintSel();
             const accepted = await ask('区画候補を追加しますか？',
-              `${fmt(width, 2)}m × ${fmt(height, 2)}m、床 ${fmt(width * height, 2)}㎡。四辺が実際の壁か、既存の区画と重ならないか確認してください。開口は部屋を作った後に確認してください。`, { ok: '候補を追加' });
+              `${fmt(width, 2)}m × ${fmt(height, 2)}m、床 ${fmt(width * height, 2)}㎡。四辺が実際の壁か、既存の区画と重ならないか確認してください。開口は部屋を作った後に確認してください。${containing ? ' 元の区画は拾い対象から外します。' : ''}`, { ok: '候補を追加' });
             rescuePreview = null;
             if (p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
-            if (accepted) addManualFace(points, true);
+            if (accepted) addManualFace(points, true, containing);
             else paintSel();
             return;
           }
@@ -1423,11 +1421,11 @@ function stepRooms(ctx) {
         const marks = { ...dimensionMarks(), ...((d.analysis && d.analysis.marks) || {}), ...handMarks(), ...sheetMarks(d) };
         const wraps = (f) => { if (!f.poly || f.poly.length < 3) return false; let k = 0; for (const o of d.plan.faces) { if (o !== f && o.area < f.area && pip(o.cx, o.cy, f.poly) && ++k >= 2) return true; } return false; };
         let skipped = 0;
-        const freeFaces = lset.room !== 'faces' ? [] : d.plan.faces.filter(f => !own.has(f.i) && f.area >= 0.6).filter(f => { const m = marks[f.i] || marks[String(f.i)]; if ((m && (m.s === 'out' || m.type === 'dimension')) || wraps(f)) { skipped++; return false; } return !(p.drawing.faceJoin && p.drawing.faceJoin[f.i] != null); });
+        const freeFaces = lset.room !== 'faces' ? [] : d.plan.faces.filter(f => !own.has(f.i) && f.area >= 0.6).filter(f => { const m = marks[f.i] || marks[String(f.i)]; if ((m && (m.s === 'out' || m.type === 'dimension' || m.type === 'sheet-overlap')) || wraps(f)) { skipped++; return false; } return !(p.drawing.faceJoin && p.drawing.faceJoin[f.i] != null); });
         if (lset.room === 'faces') groups = [...pr.map(r => ({ r, faces: r.faces || [] })), ...freeFaces.map(f => ({ r: null, faces: [f.i] }))];
         else groups = pr.filter(r => lset.room === 'all' || r.id === lset.room).map(r => ({ r, faces: r.faces || [] }));
         groups = groups.map(group => ({ ...group,
-          faces: group.faces.filter(i => marks[i]?.type !== 'sheet-boundary') }))
+          faces: group.faces.filter(i => !['sheet-boundary', 'sheet-overlap'].includes(marks[i]?.type)) }))
           .filter(group => group.faces.length);
         const facesOf = new Set(groups.flatMap(g => g.faces));
         const skipSet = new Set(lset.room !== 'faces' ? [] : d.plan.faces.filter(f => !own.has(f.i) && f.area >= 0.6 && !freeFaces.includes(f)).map(f => f.i));
