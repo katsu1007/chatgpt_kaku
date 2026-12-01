@@ -1,12 +1,12 @@
-import { addRoomOutlines, checkDxfLines, graphRoomAt } from './geometry-check.js';
-import { openPdfCompare, openRollLayout, openWallSet } from './field-tools.js';
+import { addRoomOutlines, checkDxfLines, graphRoomAt, linesInSheet } from './geometry-check.js';
+import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet } from './field-tools.js';
 import { dimensionFaceMarks, fixtureLabelAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
 import { state, registerView, setTop, go, touch, opts, findProject, masterItems, categories, removeProject, restoreProject, newProject, flush, trackUndo, paintUndo, stepUndo, rebaseUndo, resetUndo } from './app.js';
 import { roomGeom, lineQty, netQty, totals, check, MEASURES, KINDS, isRoomBased, hatsuCalc, hatsuItem, cutItem, ZANDO_F, wallGroup, lineBasis, okState, okMark, hasCode, missingWaste, isDemoArea, wasteRows } from './calc.js';
 import { workChecks } from './workcheck.js';
 import { makerLinks } from './makers.js';
-import { analyzeAll as analyzeFrame, VER as R2VER } from './reader2/index.js';
+import { analyzeAll as analyzeFrame, dimensionBands, VER as R2VER } from './reader2/index.js';
 import { groupRoles, ROLE } from './reader2/lines.js';
 import { modelFor, normalizeText } from './reader2/text.js';
 import { SYS, MANY, sysOptions, rebuild, PIPE_LOSS } from './piping.js';
@@ -272,7 +272,7 @@ function drawingCard(p) {
       <div class="sub" style="margin:0">区画 ${d.plan.faces.length} 個${planCH(d.plan) ? `・図面の天井高 ${planCH(d.plan)}m` : ''}。区画をタップして選び、下のボタンで部屋にしてください。</div></div>
       ${d.fixtures ? `<button class="btn sm primary" data-act="open3d">${icon('cube')}3Dで見る</button>` : ''}
       ${d.sketch ? `<button class="btn sm" data-act="sketch">${icon('grid')}間取りを直す</button>` : ''}
-      <button class="btn sm" data-act="pdfCompare">改訂図を比較</button><button class="btn sm" data-act="cadOut">${icon('down')}JWW・DXF</button>
+      ${sheetsOf(d).filter(s => s.kind !== 'table').length >= 2 ? '<button class="btn sm" data-act="sheetCompare">同じ階の図を重ねる</button>' : ''}<button class="btn sm" data-act="pdfCompare">改訂図を比較</button><button class="btn sm" data-act="cadOut">${icon('down')}JWW・DXF</button>
       <label class="btn sm" style="cursor:pointer">${icon('up')}読み直す<input type="file" id="dwgFile" accept="${DWG_ACCEPT}" hidden></label>
       <button class="btn sm ghost danger" data-act="dwgClear">${icon('trash')}図面を消す</button></div>
     <div id="dwgEdit" class="${dwgFs ? 'dwg-fs' : ''}"><div class="dwg-fs-head"><b class="small" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name || '図面')}</b><button class="btn sm" data-act="dwgFs">${icon('shrink')}全画面をやめる</button></div>
@@ -1108,15 +1108,24 @@ function stepRooms(ctx) {
             const plan = drawing.plan;
             const containing = plan.faces.filter(face => face.poly?.length && pip(x, y, face.poly) && !drawing.faceOff?.[face.i])
               .sort((a, b) => a.area - b.area)[0];
-            const sheets = sheetsOf(drawing).filter(sheet => sheet.use && sheet.kind !== 'table' &&
+            const allSheets = sheetsOf(drawing);
+            const sheets = allSheets.filter(sheet => sheet.use && sheet.kind !== 'table' &&
               x >= sheet.box[0] && x <= sheet.box[2] && y >= sheet.box[1] && y <= sheet.box[3]);
-            const scope = sheets.find(sheet => sheet.key === sheetZoom) || sheets[0];
-            const result = graphRoomAt(plan.segs || [], x, y, scope?.box);
-            const rectangle = result.candidate ? null : roomAtUnpickedPoint(plan.segs || [], x, y);
+            const scope = sheets.find(sheet => sheet.key === sheetZoom) || (sheets.length === 1 ? sheets[0] : null);
+            if (allSheets.length && !scope) {
+              toast(sheets.length ? '図の範囲が重なっています。上の図名で対象を選んでください' : '使用する図の内側をタップしてください'); return;
+            }
+            const scopedLines = linesInSheet(plan.segs || [], scope?.box);
+            const keyOfLine = line => line.slice(0, 4).join(',');
+            const dimensionKeys = new Set(dimensionBands(scopedLines, drawing.src2?.texts || [])
+              .filter(dimension => dimension.line).map(dimension => keyOfLine(dimension.line)));
+            const wallCandidates = scopedLines.filter(line => !dimensionKeys.has(keyOfLine(line)));
+            const result = graphRoomAt(wallCandidates, x, y, scope?.box);
+            const rectangle = result.candidate ? null : roomAtUnpickedPoint(wallCandidates, x, y);
             const fallback = rectangle && (!scope || rectangle.every(([px, py]) =>
               px >= scope.box[0] && px <= scope.box[2] && py >= scope.box[1] && py <= scope.box[3])) ? rectangle : null;
             const points = result.candidate?.points || fallback;
-            const counts = `読み込み ${result.input}本、周辺 ${result.local}本、閉じた輪郭 ${result.faces ?? '未計算'}件`;
+            const counts = `対象図の線 ${scopedLines.length}本、寸法線を除外 ${scopedLines.length - wallCandidates.length}本、周辺 ${result.local}本、閉じた輪郭 ${result.faces ?? '未計算'}件`;
             if (!points) { toast(`${counts}。候補がありません。「測る」で壁の内側を指定できます`, { ms: 6000 }); return; }
             const area = polyArea(points);
             if (containing && (owner().has(containing.i) || area >= containing.area * 0.85)) {
@@ -1389,6 +1398,7 @@ function stepRooms(ctx) {
     const da = e.target.closest('[data-act]');
     if (da && !da.closest('[data-room]')) {
       const a = da.dataset.act;
+      if (a === 'sheetCompare') return openSheetCompare(sheetsOf(p.drawing), p.drawing.plan.segs, linesInSheet);
       if (a === 'pdfCompare') return openPdfCompare();
       if (a === 'fixLines') return fixLinesDialog(p, () => {});
       if (a === 'r2name') { const v = (((p.drawing.analysis || {}).title || {}).project || [])[0]; if (v) { p.name = v; touch(p); refresh(); toast(`案件の名前を「${v}」にしました`); } return; }

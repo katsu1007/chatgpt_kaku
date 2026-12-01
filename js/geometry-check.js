@@ -84,3 +84,10 @@ export function checkDxfLines(bytes, expected) {
   finish();
   return { count: index, maxError, ok: index === expected.length && !layerMismatch && maxError <= 0.000001 };
 }
+
+export function linesInSheet(lines, box) {
+  if (!box) return lines;
+  const within = (x, y) => x >= box[0] - 0.001 && x <= box[2] + 0.001 &&
+    y >= box[1] - 0.001 && y <= box[3] + 0.001;
+  return lines.filter(([x1, y1, x2, y2]) => within(x1, y1) && within(x2, y2));
+}

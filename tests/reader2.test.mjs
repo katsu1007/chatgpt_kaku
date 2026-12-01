@@ -2,7 +2,7 @@
  * 認識結果の「印・提案」を検証し、既存の積算数量には触れない。 */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { splitBands, shapeMarks } from '../js/reader2/index.js';
+import { dimensionBands, splitBands, shapeMarks } from '../js/reader2/index.js';
 import { score } from '../js/reader2/score.js';
 import { groupStats, roleOf, groupRoles } from '../js/reader2/lines.js';
 
@@ -97,4 +97,13 @@ test('段分割は部屋を横切る壁線より図幅全体の仕切り線を�
     [[0,14,10,14],[0,11,20,11]], [], [rect(1,2,12,8,16)]);
   assert.equal(bands[0].box[1], 11);
   assert.equal(bands[1].box[3], 11);
+});
+
+test('dimension evidence needs two extensions and protects the measured span from a cut', () => {
+  const lines = [[0,14,10,14],[0,14.3,0,13],[10,14.3,10,13],[0,11,10,11]];
+  const labels = [{t:'プラン③',x:1,y:17},{t:'プラン⑤',x:1,y:7},{t:'10,000',x:5,y:14.2}];
+  const dimensions = dimensionBands(lines,labels);
+  assert.deepEqual(dimensions[0].line, lines[0]);
+  assert.deepEqual(dimensionBands(lines.slice(1),labels), []);
+  assert.equal(splitBands([0,0,20,20], labels, lines, [], [])[0].box[1], 11);
 });

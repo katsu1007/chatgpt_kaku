@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addRoomOutlines, checkDxfLines, graphRoomAt } from '../js/geometry-check.js';
+import { addRoomOutlines, checkDxfLines, graphRoomAt, linesInSheet } from '../js/geometry-check.js';
 import { dxf } from '../js/cad.js';
 
 const polygon = [[0,0],[4,0],[4,2],[2,2],[2,4],[0,4]];
@@ -24,4 +24,11 @@ test('DXF preserves original geometry and verifies a separate room layer on re-r
   assert.equal(checked.ok,true);
   assert.equal(checkDxfLines(bytes,G.lines.slice(1)).ok,false);
   assert.match(new TextDecoder('shift_jis').decode(bytes), /検証 室/);
+});
+
+test('the graph receives no lines whose endpoints cross the selected plan boundary', () => {
+  const near = [[0,0,2,0],[2,0,2,2],[2,2,0,2],[0,2,0,0]];
+  const crossing = [[1,-3,1,4],[2,1,5,1]];
+  assert.deepEqual(linesInSheet([...near, ...crossing], [0,0,2,2]), near);
+  assert.equal(graphRoomAt(near, 0.5, 1).candidate.area, 4);
 });

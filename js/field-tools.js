@@ -183,3 +183,80 @@ export function openPdfCompare() {
   find('[data-pdf-opacity]').oninput = draw;
   draw();
 }
+
+export function drawingFloor(title) {
+  const match = String(title || '').normalize('NFKC').match(/(?:地下\s*(\d+)\s*階|\bB\s*(\d+)\s*F\b|(\d+)\s*(?:階|F\b))/i);
+  return match ? (match[1] || match[2] ? -Number(match[1] || match[2]) : Number(match[3])) : null;
+}
+
+export function openSheetCompare(sheets, segments, filterLines) {
+  const list = sheets.filter(sheet => sheet.kind !== 'table');
+  if (list.length < 2) return;
+  const m = modal({ title: '図の壁線を比較', wide: true,
+    body: `<div class="field-inputs">${['基準図', '比較図'].map((name, i) =>
+      `<section><label class="f">${name}<select class="in" data-plan="${i}">${list.map((s, n) =>
+        `<option value="${n}" ${n === i ? 'selected' : ''}>${esc(s.title || '図 ' + (n + 1))}</option>`).join('')}</select></label>
+        <canvas class="pdf-sheet" data-sheet="${i}" aria-label="${name}の基準点"></canvas></section>`).join('')}</div>
+      <label class="row small"><input type="checkbox" data-same-floor>同じ階・同じ範囲の図です</label>
+      <p class="small muted">柱の角など、両方の図で動かない点を同じ順に2点ずつタップしてください。</p>
+      <p class="small" data-compare-status aria-live="polite"></p>
+      <canvas class="pdf-sheet" data-compare-output hidden aria-label="図の重ね合わせ"></canvas>`,
+    foot: '<button class="btn" data-close>閉じる</button>' });
+  const find = selector => m.el.querySelector(selector);
+  const picks = [0,1].map(i => find(`[data-plan="${i}"]`));
+  const canvas = [0,1].map(i => find(`[data-sheet="${i}"]`));
+  const points = [[], []], layers = [null, null];
+  const confirmed = find('[data-same-floor]'), output = find('[data-compare-output]');
+  const status = find('[data-compare-status]');
+  function drawLines(ctx, layer, color) {
+    ctx.beginPath();
+    for (const [a, b, c, d] of layer) { ctx.moveTo(a, b); ctx.lineTo(c, d); }
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+  function load(i) {
+    const box = list[Number(picks[i].value)].box;
+    const k = 760 / Math.max(0.001, box[2] - box[0], box[3] - box[1]);
+    canvas[i].width = Math.max(1, Math.round((box[2] - box[0]) * k));
+    canvas[i].height = Math.max(1, Math.round((box[3] - box[1]) * k));
+    layers[i] = filterLines(segments, box).map(([a,b,c,d]) =>
+      [(a-box[0])*k, (box[3]-b)*k, (c-box[0])*k, (box[3]-d)*k]);
+  }
+  function draw() {
+    canvas.forEach((c, i) => {
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, c.width, c.height);
+      drawLines(ctx, layers[i], i ? '#ac2b40' : '#185b87');
+      points[i].forEach(([x, y], n) => {
+        ctx.fillStyle = '#155746';
+        ctx.beginPath(); ctx.arc(x, y, 10, 0, Math.PI * 2); ctx.fill();
+        ctx.font = '12px sans-serif'; ctx.fillStyle = '#fff'; ctx.fillText(String(n + 1), x - 3, y + 4);
+      });
+    });
+    output.hidden = true;
+    const floors = picks.map(p => drawingFloor(list[Number(p.value)].title));
+    if (picks[0].value === picks[1].value) { status.textContent = '異なる図を選んでください。'; return; }
+    if (floors.every(f => f !== null) && floors[0] !== floors[1]) { status.textContent = '図名に異なる階が記載されています。'; return; }
+    if (!confirmed.checked || points.some(p => p.length < 2)) {
+      status.textContent = `基準点 ${points[0].length}/2・比較点 ${points[1].length}/2`; return;
+    }
+    const matrix = alignPoints(points[1], points[0]);
+    if (!matrix) { status.textContent = '基準点が近すぎます。選び直してください。'; return; }
+    output.width = canvas[0].width; output.height = canvas[0].height;
+    const ctx = output.getContext('2d');
+    drawLines(ctx, layers[0], '#185b87');
+    ctx.setTransform(...matrix);
+    drawLines(ctx, layers[1], '#ac2b40');
+    output.hidden = false;
+    status.textContent = '青が基準図、赤が比較図です。';
+  }
+  picks.forEach((pick, i) => { pick.onchange = () => { points.forEach(p => { p.length = 0; }); confirmed.checked = false; load(i); draw(); }; });
+  canvas.forEach((c, i) => { c.onclick = event => {
+    const box = c.getBoundingClientRect();
+    if (points[i].length === 2) points[i].length = 0;
+    points[i].push([(event.clientX - box.left) * c.width / box.width, (event.clientY - box.top) * c.height / box.height]);
+    draw();
+  }; });
+  confirmed.onchange = draw;
+  load(0); load(1); draw();
+}
