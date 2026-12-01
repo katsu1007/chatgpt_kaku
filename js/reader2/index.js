@@ -43,15 +43,17 @@ export function dimensionBands(segs, texts) {
     const left = Math.min(x1, x2), right = Math.max(x1, x2);
     if (Math.abs(y - y2) > 0.03 || right - left < 0.3 || right - left > 35) continue;
     const near = [-1, 0, 1].flatMap(k => byY.get(Math.floor(y / 0.3) + k) || []);
-    const label = near.find(t => Math.abs(t.x - (left + right) / 2) <= (right - left) * 0.25 + 0.1 && Math.abs(t.y - y) <= 0.3);
-    if (!label) continue;
+    const labels = near.filter(t => Math.abs(t.x - (left + right) / 2) <= (right - left) * 0.25 + 0.1 && Math.abs(t.y - y) <= 0.3);
+    if (!labels.length) continue;
     const ends = [left, right].map(x => [-1, 0, 1].flatMap(k => vertical.get(cell(x) + k) || [])
       .filter(([lo, hi, at]) => Math.abs(at - x) <= 0.08 && y >= lo - 0.06 && y <= hi + 0.06));
     if (ends.every(end => end.length)) {
       const tips = ends.flatMap(end => end.flatMap(([lo, hi]) => [lo, hi]));
-      const mm = Number(String(label.t).normalize('NFKC').trim().replace(/,|mm$/gi, ''));
-      out.push({ lo: Math.min(y, ...tips), hi: Math.max(y, ...tips),
-        line: Math.abs(mm / 1000 - (right - left)) <= 0.03 ? [x1, y, x2, y2] : null });
+      const matches = labels.some(label => {
+        const mm = Number(String(label.t).normalize('NFKC').trim().replace(/,|mm$/gi, ''));
+        return Math.abs(mm / 1000 - (right - left)) <= 0.03;
+      });
+      out.push({ lo: Math.min(y, ...tips), hi: Math.max(y, ...tips), line: matches ? [x1, y, x2, y2] : null });
     }
   }
   return out;

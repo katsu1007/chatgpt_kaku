@@ -240,14 +240,14 @@ export function planView(box, plan, opt = {}) {
     if (!pick && hit.every(z => z)) { let k = 0; dist.forEach((d, i) => { if (d < dist[k]) k = i; }); pick = hit[k]; }
     return pick;
   };
-  const faceAt = (x, y) => { const f = faceAt0(x, y); if (f) return f; const g = faceAround(x, y); if (g) g._around = true; return g; };
+  const faceAt = (x, y) => { const f = faceAt0(x, y); if (f || opt.skipNearbyPick?.(x, y)) return f; const g = faceAround(x, y); if (g) g._around = true; return g; };
   const tapFace = f => { const ar = !!f._around; delete f._around; opt.onTap(f.i, { around: ar }); };
   const up = e => {
     const was = pts.size; pts.delete(e.pointerId); clearTimeout(longT);
     if (loupe) {
       const at = lpAt; hideLoupe(); if (e.type !== 'pointerup' || !at) return;
       const mode = opt.mode ? opt.mode() : 'room';
-      if (mode === 'room' && opt.onTap) { const f = faceAt(at[0], at[1]); if (f) tapFace(f); else opt.onEmptyTap?.(); }
+      if (mode === 'room' && opt.onTap) { const f = faceAt(at[0], at[1]); if (f) tapFace(f); else opt.onEmptyTap?.(at[0], at[1]); }
       else if (opt.onPoint) opt.onPoint(at[0], at[1], toUser(0, 0)[2], true);
       return;
     }
@@ -261,7 +261,7 @@ export function planView(box, plan, opt = {}) {
       const [ux, uy, sc] = toUser(e.clientX, e.clientY);
       const mode = opt.mode ? opt.mode() : 'room';
       const fa = mode === 'room' && opt.onTap ? faceAt(ux, -uy) : null;
-      if (mode === 'room' && opt.onTap) { if (fa) tapFace(fa); else opt.onEmptyTap?.(); }
+      if (mode === 'room' && opt.onTap) { if (fa) tapFace(fa); else opt.onEmptyTap?.(ux, -uy); }
       else if (opt.onPoint) opt.onPoint(ux, -uy, sc);
     }
   };

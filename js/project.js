@@ -1,12 +1,12 @@
 import { addRoomOutlines, checkDxfLines, detailGroups, graphRoomAt, linesInSheet, repairImportedFaces, repairOfficeFaces, straightenDoorThresholds } from './geometry-check.js';
 import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet, showTakeoffTrace } from './field-tools.js';
-import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from './takeoff-assist.js';
+import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint, verifiedDimensionLines } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
 import { state, registerView, setTop, go, touch, opts, findProject, masterItems, categories, removeProject, restoreProject, newProject, flush, trackUndo, paintUndo, stepUndo, rebaseUndo, resetUndo } from './app.js';
 import { roomGeom, lineQty, netQty, totals, check, MEASURES, KINDS, isRoomBased, hatsuCalc, hatsuItem, cutItem, ZANDO_F, wallGroup, lineBasis, okState, okMark, hasCode, missingWaste, isDemoArea, wasteRows } from './calc.js';
 import { workChecks } from './workcheck.js';
 import { makerLinks } from './makers.js';
-import { analyzeAll as analyzeFrame, dimensionBands, VER as R2VER } from './reader2/index.js';
+import { analyzeAll as analyzeFrame, VER as R2VER } from './reader2/index.js';
 import { groupRoles, ROLE } from './reader2/lines.js';
 import { modelFor, normalizeText } from './reader2/text.js';
 import { SYS, MANY, sysOptions, rebuild, PIPE_LOSS } from './piping.js';
@@ -697,19 +697,20 @@ function stepRooms(ctx) {
   const dimensionMarks = () => {
     const d = p.drawing;
     const faces = d?.plan?.faces, texts = d?.src2?.texts;
-    if (!faces || !texts?.length) return {};
+    if (!faces || !texts) return {};
     if (dimensionCache?.faces !== faces || dimensionCache?.texts !== texts || dimensionCache?.updatedAt !== p.updatedAt) {
       dimensionCache = { faces, texts, updatedAt: p.updatedAt, marks: dimensionFaceMarks(faces, texts, d.fixtures || [], d.doors || [], d.plan.segs || []) };
     }
     return dimensionCache.marks;
   };
-  const blockedFace = (id, bounds) => bounds[id]?.type === 'sheet-boundary' ||
-    (dimensionMarks()[id]?.type === 'dimension-line' && !owner().has(id) && p.drawing.faceJoin?.[id] == null);
+  const blockedDimension = id => dimensionMarks()[id]?.type === 'dimension-line' &&
+    !owner().has(id) && p.drawing.faceJoin?.[id] == null;
+  const blockedFace = (id, bounds) => bounds[id]?.type === 'sheet-boundary' || blockedDimension(id);
   const faceMarks = () => { const a = r2marks() || outMarks(), b = p.drawing ? sheetMarks(p.drawing) : {}, h = handMarks(); 
     const o = { ...dimensionMarks(), ...a, ...h, ...b };
     for (const [id, mark] of Object.entries(dimensionMarks())) {
       if (mark.type !== 'dimension-line') continue;
-      if (blockedFace(+id, {}) && !h[id]) o[id] = mark;
+      if (blockedDimension(+id) && !h[id]) o[id] = mark;
       else if (o[id] === mark) delete o[id];
     }
     if (!Object.keys(o).length) return null;
@@ -944,7 +945,7 @@ function stepRooms(ctx) {
     }
     const own = owner();
     const fl = body.querySelector('#dwgFaces');
-    if (fl) fl.innerHTML = [...p.drawing.plan.faces].sort((a, b) => a.no - b.no).map(f => `<button data-face="${f.i}" class="${sel.has(f.i) ? 'on' : ''} ${own.has(f.i) && !sel.has(f.i) ? 'used' : ''}">区画${f.no}${f.name ? ' ' + esc(f.name) : ''} ${Math.round(f.area * 100) / 100}㎡</button>`).join('');
+    if (fl) fl.innerHTML = p.drawing.plan.faces.filter(face => !blockedDimension(face.i)).sort((a, b) => a.no - b.no).map(f => `<button data-face="${f.i}" class="${sel.has(f.i) ? 'on' : ''} ${own.has(f.i) && !sel.has(f.i) ? 'used' : ''}">区画${f.no}${f.name ? ' ' + esc(f.name) : ''} ${Math.round(f.area * 100) / 100}㎡</button>`).join('');
     const bar = body.querySelector('#dwgBar');
     if (bar) bar.innerHTML = sel.size
       ? `<span class="small"><b>${sel.size} 区画</b>を選んでいます${selGeo ? `（床 ${Math.round((selGeo.area - (selGeo.holes && !holesOn ? selGeo.holes.area : 0)) * 100) / 100}㎡）` : ''}。続けてタップで足す・もう一度で外す。</span>${selGeo && selGeo.holes ? `<label class="row small" style="gap:6px;width:100%;cursor:pointer"><input type="checkbox" data-holes ${holesOn ? 'checked' : ''} style="width:20px;height:20px">中の机・棚などで囲まれた所 ${selGeo.holes.area}㎡ も床に入れる（図面で橙に塗った所）</label>` : ''}<span class="spacer"></span><button class="btn primary" data-act="mkOne">${icon('check')}部屋にする</button><details class="dwg-selection-tools"><summary class="btn">選択の操作</summary><div class="row">${sel.size > 1 ? `<button class="btn" data-act="mkEach">1区画ずつ部屋にする</button>` : ''}<button class="btn" data-act="selSame" title="選んだ区画と同じ広さ・同じ周りの長さの区画（トイレのブースなど）を、まとめて選びます">同じ大きさの区画も選ぶ</button>${[...sel].some(i => own.has(i)) ? `<button class="btn" data-act="unassign">部屋から外す</button>` : ''}<button class="btn" data-act="faceJoin" title="棚や机で割れた小さい区画を、接している長さがいちばん長い隣の区画（部屋）の床に入れます">隣の部屋にまとめる</button><button class="btn" data-act="faceOff" title="部屋ではない所（表・家具・外など）を、灰色にして数えないようにします">区画ではない</button>${[...sel].some(i => (p.drawing.faceOff || {})[i] || (p.drawing.faceJoin || {})[i] != null) ? `<button class="btn" data-act="faceBack">元に戻す</button>` : ''}<button class="btn ghost" data-act="selClear">選択を解除</button></div></details>`
@@ -1157,10 +1158,12 @@ function stepRooms(ctx) {
     /* 前の版で読み込んだ図面は、区画の番号を前のKAKUと同じ付け方に直す（部屋とのつながりは区画の i なので変わらない） */
     if (p.drawing && p.drawing.plan && p.drawing.plan.order !== 2) { orderFacesOf(p.drawing.plan); p.drawing.plan.order = 2; touch(p); rebaseUndo(p); }
     if (p.drawing && p.drawing.plan) {
+      const onDimension = (x, y) => p.drawing.plan.faces.some(face => blockedDimension(face.i) && pip(x, y, face.poly));
       const pickBounds = sheetMarks(p.drawing);
       view = planView(body.querySelector('#dwgView'), p.drawing.plan, {
         pickFace: face => !blockedFace(face.i, pickBounds),
-        onEmptyTap: () => toast('この場所には区画が見つかりません', {
+        skipNearbyPick: onDimension,
+        onEmptyTap: (x, y) => onDimension(x, y) ? toast('寸法線の範囲を拾いから外しています') : toast('この場所には区画が見つかりません', {
           action: '区画を探し直す',
           onAction: () => { if (body.isConnected && mode === 'room') startDrawingTool('rescue'); },
           ms: 5000
@@ -1590,7 +1593,7 @@ function stepRooms(ctx) {
         /* 部屋にしていない区画のうち、照明を並べない所：
            ほかの区画を2つ以上中に含む区画（図面の枠の内側・建物の外まわり。並べると図面じゅうが照明で埋まる）、
            図面の表・表題欄と見た区画（新しい読み取りの解析で「除外」の物） */
-        const marks = { ...dimensionMarks(), ...((d.analysis && d.analysis.marks) || {}), ...handMarks(), ...sheetMarks(d) };
+        const marks = { ...((d.analysis && d.analysis.marks) || {}), ...faceMarks() };
         const wraps = (f) => { if (!f.poly || f.poly.length < 3) return false; let k = 0; for (const o of d.plan.faces) { if (o !== f && o.area < f.area && pip(o.cx, o.cy, f.poly) && ++k >= 2) return true; } return false; };
         let skipped = 0;
         const freeFaces = lset.room !== 'faces' ? [] : d.plan.faces.filter(f => !own.has(f.i) && f.area >= 0.6).filter(f => { const m = marks[f.i] || marks[String(f.i)]; if ((m && (m.s === 'out' || m.type === 'dimension' || m.type === 'sheet-overlap')) || wraps(f)) { skipped++; return false; } return !(p.drawing.faceJoin && p.drawing.faceJoin[f.i] != null); });

@@ -92,3 +92,30 @@ test('furniture comparison identifies covered and crossing fragments within the 
   assert.deepEqual(result.crossing, [crossing]);
   assert.equal(furnitureComparisonAt([], { faces: [otherSheet] }, 1.5, 1.5, [0,0,5,5]), null);
 });
+
+test('unlabelled dimension chains outside verified paired walls exclude only the exterior strips', () => {
+  const rect = (i, x, y, a, b) => ({ i, area: (a - x) * (b - y), poly: [[x,y], [a,y], [a,b], [x,b]] });
+  const outside = rect(1, 0, 0, 12, 1.3);
+  const inset = rect(2, 1, 0.4, 2, 1.3);
+  const inside = rect(3, 0, 1.52, 12, 3);
+  const occupied = rect(4, 0, -2.1, 12, -0.4);
+  const chain = Array.from({ length: 4 }, (_, i) => [3*i, 0, 3*i+3, 0]);
+  const ticks = Array.from({ length: 5 }, (_, i) => [3*i, 0, 3*i, 0.4]);
+  const wall = [[0, 1.3, 12, 1.3], [0, 1.52, 12, 1.52]];
+  const segs = [...chain, ...ticks, ...wall];
+  const classify = (faces, segments = segs) => Object.keys(dimensionFaceMarks(faces, [], [], [], segments));
+  assert.deepEqual(classify([outside, inset, inside]), ['1', '2']);
+  assert.deepEqual(classify([inset, inside]), []);
+  assert.deepEqual(classify([outside, inside, occupied]), []);
+  assert.deepEqual(classify([outside, inside], [...chain, ...wall]), []);
+  assert.deepEqual(classify([outside, inside], [...chain, ...ticks, wall[0]]), []);
+  assert.deepEqual(classify([{ ...outside, name: '通路' }, inside]), []);
+});
+
+test('horizontal dimensions match their length even if a different number is nearby', () => {
+  const face = { i: 9, area: 0.7, poly: [[0,0], [2,0], [2,0.35], [0,0.35]] };
+  const texts = [{ t: '40', x: 0.9, y: 0.22 }, { t: '1,500', x: 0.8, y: 0.23 }];
+  const segments = [[0.25,0.16,1.75,0.16], [0.25,0.08,0.25,0.3], [1.75,0.08,1.75,0.3]];
+  assert.equal(dimensionFaceMarks([face], texts, [], [], segments)[9].type, 'dimension-line');
+  assert.equal(dimensionFaceMarks([face], texts, [], [{ c: [0.8, 0.2] }], segments)[9], undefined);
+});
