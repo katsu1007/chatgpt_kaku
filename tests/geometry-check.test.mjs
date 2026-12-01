@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addRoomOutlines, checkDxfLines, graphRoomAt, linesInSheet, straightenDoorThresholds } from '../js/geometry-check.js';
+import { addRoomOutlines, checkDxfLines, graphRoomAt, linesInSheet, repairOfficeFaces, straightenDoorThresholds } from '../js/geometry-check.js';
 import { dxf } from '../js/cad.js';
 
 const polygon = [[0,0],[4,0],[4,2],[2,2],[2,4],[0,4]];
@@ -56,4 +56,23 @@ test('a recognized door swing is replaced by its threshold and retains an openin
   assert.equal(result.points.length,6);
   assert.ok(result.points.some(([x,y])=>x===-1&&y===0));
   assert.deepEqual(straightenDoorThresholds(room,[{...door,m:[-1,-1]}]).points,room);
+});
+
+test('office recovery requires wall support and preserves conflicting or registered faces', () => {
+  const rect = (i, x, y, a, b) => ({ i, area: (a - x) * (b - y), peri: 2 * (a - x + b - y),
+    poly: [[x, y], [a, y], [a, b], [x, b]] });
+  const fragments = Array.from({ length: 5 }, (_, i) => rect(i, i + 1, 2, i + 1.75, 3));
+  const candidate = rect(10, 0, 0, 8, 5);
+  const plan = { faces: fragments, segs: candidate.poly.map((p, i) => [...p, ...candidate.poly[(i + 1) % 4]]) };
+  const alternate = { faces: [candidate] };
+  const sheets = [{ box: [-1, -1, 9, 6], kind: 'plan' }];
+  const texts = [{ x: 1.25, y: 2.5, t: '事務室' }, { x: 2, y: 1, t: 'デスク' }, { x: 4, y: 4, t: '書棚' }];
+  const recover = (input, protect = [], labels = texts) => repairOfficeFaces(input, alternate, sheets, labels, new Set(protect));
+  assert.deepEqual(recover(plan).faces.map(face => [face.i, face.area]), [[0, 40]]);
+  assert.equal(recover(plan, [1]), plan);
+  assert.equal(recover(plan, [], [...texts, { x: 4, y: 4, t: 'PS' }]), plan);
+  const crossing = { ...plan, faces: [...fragments, rect(20, 7, 1, 9, 3)] };
+  assert.equal(recover(crossing), crossing);
+  const unsupported = { ...plan, segs: plan.segs.slice(0, 2) };
+  assert.equal(recover(unsupported), unsupported);
 });

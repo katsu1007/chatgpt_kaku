@@ -1,4 +1,4 @@
-import { addRoomOutlines, checkDxfLines, detailGroups, graphRoomAt, linesInSheet, repairImportedFaces, straightenDoorThresholds } from './geometry-check.js';
+import { addRoomOutlines, checkDxfLines, detailGroups, graphRoomAt, linesInSheet, repairImportedFaces, repairOfficeFaces, straightenDoorThresholds } from './geometry-check.js';
 import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet, showTakeoffTrace } from './field-tools.js';
 import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
@@ -713,7 +713,9 @@ function stepRooms(ctx) {
   /* 区画のまとまりを決め直した部屋の広さ・周り・開口 */
   /* 区画のまとまりの広さ・周り。まとまりの中の穴（机などで切れてどの区画にも入らなかった所）も床の広さに足す（drawing.js の roomHoles） */
   const geoOf = (ids) => { const plan = p.drawing.plan, S = new Set(ids), F = ids.map(i => plan.faces.find(f => f.i === i)).filter(Boolean), g = groupGeom(F);
-    let h = { area: 0, runs: [] }; try { h = roomHoles(F, plan.faces.filter(f => !S.has(f.i)), plan.segs || [], fxList()); } catch (e) { console.warn('穴を数えられませんでした', e); }
+    let h = { area: 0, runs: [] }; try {
+      if (F.length !== 1 || !F[0].officeRecovered) h = roomHoles(F, plan.faces.filter(f => !S.has(f.i)), plan.segs || [], fxList());
+    } catch (e) { console.warn('穴を数えられませんでした', e); }
     return { area: Math.round((g.area + h.area) * 100) / 100, perim: g.perim, holes: h.area > 0 ? { area: h.area, cs: h.cs, runs: h.runs } : null }; };
   const setGeo = (r) => { const g = geoOf(r.faces); r.area = r.noHoles && g.holes ? Math.round((g.area - g.holes.area) * 100) / 100 : g.area; r.perim = g.perim; if (g.holes) r.holes = g.holes; else delete r.holes; };
   const regeo = (r) => { const plan = p.drawing.plan; setGeo(r); if (p.drawing.open) r.openRuns = roomOpenRuns(r.faces, plan, p.drawing.open); };
@@ -1124,6 +1126,23 @@ function stepRooms(ctx) {
       if (alternate?.faces) alternate.faces = repair({ ...d.plan, faces: alternate.faces }, alternate.analysis, protectedIds).faces;
       d.faceRepair = 1;
       touch(p); rebaseUndo(p);
+    }
+    if (d?.plan && d.v2?.faces?.length && d.src2?.texts?.length && !d.officeRepair && d.reader !== 'v2') {
+      const protectedIds = new Set([...owner().keys(), ...Object.keys(d.faceOff || {}).map(Number),
+        ...Object.keys(d.faceJoin || {}).map(Number), ...Object.values(d.faceJoin || {}).map(Number),
+        ...(d.lights || []).map(light => light.face), ...(d.places || []).flatMap(place => place.faces || []),
+        ...sel]);
+      const plan = repairOfficeFaces(d.plan, d.v2, d.analysis?.sheets || [], d.src2.texts, protectedIds);
+      if (plan !== d.plan) {
+        const analysis = analyzeFrame({ segs: d.src2.segs?.length ? d.src2.segs : plan.segs,
+          faces: plan.faces, texts: d.src2.texts, fixtures: d.fixtures || [], doors: d.doors || [] });
+        const ids = new Set(plan.faces.map(face => String(face.i)));
+        if (d.open) d.open = Object.fromEntries(Object.entries(d.open).filter(([id]) => ids.has(id)));
+        d.plan = plan;
+        d.analysis = analysis;
+        d.officeRepair = 1;
+        touch(p); rebaseUndo(p);
+      } else d.officeRepair = 1;
     }
     body.innerHTML = drawingCard(p) + `<div class="rooms">${p.rooms.map((r, i) => roomCard(r, i, p)).join('') || `<div class="card empty"><b>まだ部屋がありません</b>下のボタンで部屋を足してください。</div>`}</div>
       <div class="addbar" style="margin-top:12px"><button class="btn primary" id="addRoom">${icon('plus')}部屋を足す</button>
