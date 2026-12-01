@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { roomGeom } from '../js/calc.js';
-import { dimensionFaceMarks, fixtureLabelAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from '../js/takeoff-assist.js';
+import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from '../js/takeoff-assist.js';
 
 test('room rescue accepts connected sides and leaves gaps and wall taps unresolved', () => {
   const sides = [[0, 0, 2, 0], [2.02, 0, 4, 0], [4, 0, 4, 3], [4, 3, 0, 3], [0, 3, 0, 0]];
@@ -76,4 +76,19 @@ test('a verified vertical dimension excludes a strip while keeping a named room'
   assert.equal(dimensionFaceMarks([face], [label], [], [], [axis, ...extensions])[12].type, 'dimension-line');
   assert.deepEqual(dimensionFaceMarks([face], [label], [], [], [axis, extensions[0]]), {});
   assert.deepEqual(dimensionFaceMarks([{ ...face, name: 'PS' }], [label], [], [], [axis, ...extensions]), {});
+});
+
+
+test('furniture comparison identifies covered and crossing fragments within the same sheet', () => {
+  const rect = (i, a, b, c, d) => ({ i, area: (c - a) * (d - b), poly: [[a,b], [c,b], [c,d], [a,d]] });
+  const covered = rect(1, 1, 1, 2, 2);
+  const crossing = rect(2, 2, 2, 4, 4);
+  const candidate = rect(3, 0, 0, 3, 3);
+  const otherSheet = rect(4, 0.9, 0.9, 1.8, 6);
+  const result = furnitureComparisonAt([covered, crossing], { faces: [candidate, otherSheet] }, 1.5, 1.5, [0,0,5,5]);
+  assert.equal(result.candidate, candidate);
+  assert.equal(result.original, covered);
+  assert.deepEqual(result.covered, [covered]);
+  assert.deepEqual(result.crossing, [crossing]);
+  assert.equal(furnitureComparisonAt([], { faces: [otherSheet] }, 1.5, 1.5, [0,0,5,5]), null);
 });

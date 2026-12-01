@@ -1,6 +1,6 @@
 import { addRoomOutlines, checkDxfLines, detailGroups, graphRoomAt, linesInSheet, repairImportedFaces, straightenDoorThresholds } from './geometry-check.js';
 import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet, showTakeoffTrace } from './field-tools.js';
-import { dimensionFaceMarks, fixtureLabelAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from './takeoff-assist.js';
+import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
 import { state, registerView, setTop, go, touch, opts, findProject, masterItems, categories, removeProject, restoreProject, newProject, flush, trackUndo, paintUndo, stepUndo, rebaseUndo, resetUndo } from './app.js';
 import { roomGeom, lineQty, netQty, totals, check, MEASURES, KINDS, isRoomBased, hatsuCalc, hatsuItem, cutItem, ZANDO_F, wallGroup, lineBasis, okState, okMark, hasCode, missingWaste, isDemoArea, wasteRows } from './calc.js';
@@ -276,7 +276,7 @@ function drawingCard(p) {
       <label class="btn sm" style="cursor:pointer">${icon('up')}読み直す<input type="file" id="dwgFile" accept="${DWG_ACCEPT}" hidden></label>
       <button class="btn sm ghost danger" data-act="dwgClear">${icon('trash')}図面を消す</button></div>
     <div id="dwgEdit" class="${dwgFs ? 'dwg-fs' : ''}"><div class="dwg-fs-head"><b class="small" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name || '図面')}</b><button class="btn sm" data-act="dwgFs">${icon('shrink')}全画面をやめる</button></div>
-    <div class="seg" id="dwgMode" style="margin-bottom:8px"><button data-mode="room">部屋を作る</button><button data-mode="rescue">区画を探し直す</button><button data-mode="fix">器具を直す</button><button data-mode="wall">壁の解体・仕上げ</button><button data-mode="cut">カッター</button><button data-mode="light">照明・配線</button><button data-mode="place">器具を置く</button><button data-mode="meas">測る</button></div>
+    <div class="seg" id="dwgMode" style="margin-bottom:8px"><button data-mode="room">部屋を作る</button><button data-mode="rescue">区画を探し直す</button>${d.v2?.faces?.length ? '<button data-mode="furniture">家具まわりを比較</button>' : ''}<button data-mode="fix">器具を直す</button><button data-mode="wall">壁の解体・仕上げ</button><button data-mode="cut">カッター</button><button data-mode="light">照明・配線</button><button data-mode="place">器具を置く</button><button data-mode="meas">測る</button></div>
     ${oldReadRow(d)}${sheetRow(d)}<div id="dwgView"></div>${sheetNotes(d)}${titleRow(p)}
     <div class="addbar" style="margin-top:10px" id="dwgBar"></div></div>
     <div id="dwgDemo"></div>
@@ -883,6 +883,8 @@ function stepRooms(ctx) {
           ${P.length > 1 ? `<span class="pill acc" style="font-size:15px">長さ ${last.toFixed(3)} m</span>${meas.cont && P.length > 2 ? `<span class="pill info" style="font-size:15px">合計 ${total.toFixed(3)} m</span><span class="pill ok" style="font-size:15px">囲んだ広さ ${polyArea(P).toFixed(2)} ㎡</span><button class="btn sm primary" data-act="measFace" title="壁の線で囲まれていない部屋（広い事務室・つながった部屋など）を、タップした角で囲んで区画にします">${icon('plus')}この形を区画にする</button>` : ''}` : ''}
           <span class="spacer"></span><label class="row small muted" style="gap:6px"><input type="checkbox" data-meas-cont ${meas.cont ? 'checked' : ''} style="width:20px;height:20px">続けて測る（合計・囲んだ広さを出す。区画にもできます）</label>
           <button class="btn sm" data-act="measBack" title="最後に打った点だけ消します" ${P.length ? '' : 'disabled'}>${icon('undo')}1つ戻す</button><button class="btn sm" data-act="measFwd" title="「1つ戻す」で消した点を戻します" ${meas.redo.length ? '' : 'disabled'}>${icon('redo')}1つ進む</button><button class="btn sm" data-act="measClear">全部やり直す</button>`;
+      } else if (mode === 'furniture') {
+        bar.innerHTML = '<span class="small muted">家具が多い部屋の内側をタップして、2つの読み取りの輪郭を比較します。</span>';
       } else if (mode === 'rescue') {
         bar.innerHTML = '<span class="small muted">拾えなかった部屋の内側をタップしてください。別方式で壁線をつなぎ、閉じた輪郭を探します。</span>';
       } else {
@@ -1121,7 +1123,7 @@ function stepRooms(ctx) {
         /* 虫めがねの吸い付き：測る・カッター・壁の範囲・照明の置き場所で、線の端や線の上に吸い付く */
         snap: (x, y, sc) => (mode === 'meas' || mode === 'cut' || (mode === 'wall' && wway === 'range')) ? snapPt(p.drawing.plan, x, y, sc * 40) : [x, y],
         onPoint: async (x, y, sc, lp) => {
-          if (mode === 'rescue') {
+          if (mode === 'rescue' || mode === 'furniture') {
             if (rescuePreview) return;
             const drawing = p.drawing;
             const plan = drawing.plan;
@@ -1133,6 +1135,23 @@ function stepRooms(ctx) {
             const scope = sheets.find(sheet => sheet.key === sheetZoom) || (sheets.length === 1 ? sheets[0] : null);
             if (allSheets.length && !scope) {
               toast(sheets.length ? '図の範囲が重なっています。上の図名で対象を選んでください' : '使用する図の内側をタップしてください'); return;
+            }
+            if (mode === 'furniture') {
+              const alternate = drawing.reader === 'v2' ? drawing.v1 : drawing.v2;
+              const match = furnitureComparisonAt(plan.faces, alternate, x, y, scope?.box);
+              if (!match) { toast('この場所には比較できる区画が見つかりませんでした'); return; }
+              const { candidate, original, covered, crossing } = match;
+              const comparison = [`表示中 ${original ? fmt(original.area, 2) + '㎡' : '区画なし'}`,
+                `別の読み取り ${fmt(candidate.area, 2)}㎡`,
+                covered.length ? `候補内に元の区画 ${covered.length} 件` : '',
+                crossing.length ? `候補の境界をまたぐ元の区画 ${crossing.length} 件。壁の位置を確認してください` : ''].filter(Boolean).join(' · ');
+              rescuePreview = candidate.poly;
+              try {
+                await showTakeoffTrace({ x, y, layers: [linesInSheet(plan.segs || [], scope?.box)],
+                  layerLabels: ['CADの線'], existing: [...new Set([original, ...covered, ...crossing].filter(Boolean))].map(f => f.poly),
+                  candidate: candidate.poly, summary: comparison, title: '家具まわりの区画比較' });
+              } finally { rescuePreview = null; }
+              return;
             }
             const scopedLines = linesInSheet(plan.segs || [], scope?.box);
             const keyOfLine = line => line.slice(0, 4).join(',');

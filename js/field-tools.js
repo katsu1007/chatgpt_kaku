@@ -261,23 +261,24 @@ export function openSheetCompare(sheets, segments, filterLines) {
   load(0); load(1); draw();
 }
 
-export function showTakeoffTrace({ x, y, layers, joins = [], existing, candidate, summary, accept }) {
-  const labels = ['読めた線', '対象図の線', '区画エンジンに渡した線'];
-  let stage = 2;
+export function showTakeoffTrace({ x, y, layers, joins = [], existing, candidate, summary, accept,
+  title = '拾い直しの根拠', layerLabels = ['読めた線', '対象図の線', '区画エンジンに渡した線'] }) {
+  const labels = layerLabels;
+  let stage = labels.length - 1;
   return new Promise(resolve => {
     const m = modal({
-      title: '拾い直しの根拠', wide: true,
+      title, wide: true,
       body: `<p class="small">${esc(summary)}</p><div class="seg" aria-label="表示する線">
         ${labels.map((label, i) => `<button type="button" data-trace-stage="${i}">${label}</button>`).join('')}
         </div><canvas class="pdf-sheet" width="640" height="460" data-trace-map aria-label="拾い直しの根拠図"></canvas>
-        <p class="small muted">青：元の区画　緑：候補の輪郭　橙：補った継ぎ目・敷居　十字：タップした位置</p>`,
+        <p class="small muted">青：元の区画　緑：候補の輪郭${joins.length ? '　橙：補った継ぎ目・敷居' : ''}　十字：タップした位置</p>`,
       foot: `<button class="btn" data-close>閉じる</button>${accept ? '<button class="btn primary" data-trace-accept>候補を追加</button>' : ''}`,
       onClose: () => resolve(false)
     });
     const canvas = m.el.querySelector('[data-trace-map]'), ctx = canvas.getContext('2d');
     const buttons = [...m.el.querySelectorAll('[data-trace-stage]')];
     const radius = candidate?.length
-      ? Math.min(10, Math.max(2, ...candidate.map(([a,b]) => Math.max(Math.abs(a-x),Math.abs(b-y)))) * 1.2)
+      ? Math.max(2, ...candidate.map(([a,b]) => Math.max(Math.abs(a-x),Math.abs(b-y)))) * 1.15
       : 5;
     const k = 210 / radius, toX = v => 320+(v-x)*k, toY = v => 230-(v-y)*k;
     const outline = (points, color) => {
@@ -296,8 +297,10 @@ export function showTakeoffTrace({ x, y, layers, joins = [], existing, candidate
         ctx.moveTo(toX(a),toY(b)); ctx.lineTo(toX(c),toY(d));
       }
       ctx.strokeStyle = '#596575'; ctx.lineWidth = 1; ctx.stroke();
-      outline(existing, '#175a98'); outline(candidate, '#087950');
-      if (stage === 2) {
+      if (Array.isArray(existing?.[0]?.[0])) existing.forEach(points => outline(points, '#175a98'));
+      else outline(existing, '#175a98');
+      outline(candidate, '#087950');
+      if (stage === labels.length - 1 && joins.length) {
         ctx.beginPath();
         for (const {x1,y1,x2,y2} of joins) {
           ctx.moveTo(toX(x1),toY(y1)); ctx.lineTo(toX(x2),toY(y2));

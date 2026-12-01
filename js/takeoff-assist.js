@@ -167,3 +167,20 @@ export function dimensionFaceMarks(faces, texts = [], fixtures = [], doors = [],
   }
   return marks;
 }
+
+export function furnitureComparisonAt(current, alternate, x, y, box) {
+  const scoped = f => f.poly?.length >= 3 && (!box || f.poly.every(([px, py]) =>
+    px >= box[0] && px <= box[2] && py >= box[1] && py <= box[3]));
+  const here = f => pointInFace(x, y, f.poly);
+  const byArea = (a, b) => a.area - b.area;
+  const candidate = (alternate?.faces || []).filter(f => scoped(f) && here(f) &&
+    f.area >= 0.6 && alternate.analysis?.marks?.[f.i]?.s !== 'out').sort(byArea)[0];
+  if (!candidate) return null;
+  const from = current.filter(scoped);
+  const original = from.filter(here).sort(byArea)[0];
+  const fragments = from.filter(f => f.area < candidate.area && f.poly.some(([a,b]) =>
+    pointInFace(a, b, candidate.poly)));
+  const covered = fragments.filter(f => f.poly.every(([a,b]) => pointInFace(a, b, candidate.poly)));
+  const crossing = fragments.filter(f => !covered.includes(f));
+  return { candidate, original, covered, crossing };
+}
