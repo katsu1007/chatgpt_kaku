@@ -150,7 +150,7 @@ export const FIX_WORDS = { toilet: ['便器', 'トイレ'], urinal: ['小便器'
 export function roomOpenRuns(faceIds, plan, open) {
   const pip = (x, y, poly) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
   const out = [];
-  faceIds.forEach(i => (open[i] || []).forEach(run => {
+  faceIds.forEach(i => (plan.faces.find(face => face.i === i)?.recoveredOpen || open[i] || []).forEach(run => {
     const mx = (run.a[0] + run.b[0]) / 2, my = (run.a[1] + run.b[1]) / 2;
     const inner = [0.1, 0.2, 0.35].some(o => { const x = mx + run.n[0] * o, y = my + run.n[1] * o; return faceIds.some(j => { if (j === i) return false; const f = plan.faces.find(z => z.i === j); return f && pip(x, y, f.poly); }); });
     if (!inner) out.push({ ty: run.ty, len: run.len });

@@ -270,7 +270,7 @@ export function showTakeoffTrace({ x, y, layers, joins = [], existing, candidate
       body: `<p class="small">${esc(summary)}</p><div class="seg" aria-label="表示する線">
         ${labels.map((label, i) => `<button type="button" data-trace-stage="${i}">${label}</button>`).join('')}
         </div><canvas class="pdf-sheet" width="640" height="460" data-trace-map aria-label="拾い直しの根拠図"></canvas>
-        <p class="small muted">青：元の区画　緑：候補の輪郭　橙：補った短い継ぎ目　十字：タップした位置</p>`,
+        <p class="small muted">青：元の区画　緑：候補の輪郭　橙：補った継ぎ目・敷居　十字：タップした位置</p>`,
       foot: `<button class="btn" data-close>閉じる</button>${accept ? '<button class="btn primary" data-trace-accept>候補を追加</button>' : ''}`,
       onClose: () => resolve(false)
     });

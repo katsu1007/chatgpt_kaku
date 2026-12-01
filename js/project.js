@@ -1,4 +1,4 @@
-import { addRoomOutlines, checkDxfLines, graphRoomAt, linesInSheet } from './geometry-check.js';
+import { addRoomOutlines, checkDxfLines, detailGroups, graphRoomAt, linesInSheet, straightenDoorThresholds } from './geometry-check.js';
 import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet, showTakeoffTrace } from './field-tools.js';
 import { dimensionFaceMarks, fixtureLabelAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
@@ -993,12 +993,12 @@ function stepRooms(ctx) {
     syncDemoLines(p); touch(p); draw(); toast(`${plan.faces.length} 部屋の間取りを図面にしました`);
     return true;
   } });
-  function addManualFace(points, rescued = false, replace = null) {
+  function addManualFace(points, rescued = false, replace = null, recoveredOpen = []) {
     const P = points.map(q => [r3(q[0]), r3(q[1])]); if (P.length < 3) return;
     const area = r3(polyArea(P)); if (!(area > 0.05)) { toast('囲んだ広さが小さすぎます。角を3つ以上、ぐるっと一周するようにタップしてください', { bad: true }); return; }
     const peri = r3(P.reduce((s, q, k) => { const n = P[(k + 1) % P.length]; return s + Math.hypot(n[0] - q[0], n[1] - q[1]); }, 0));
     const old = p.drawing.plan, i = Math.max(-1, ...old.faces.map(f => f.i)) + 1, no = Math.max(0, ...old.faces.map(f => f.no || 0)) + 1;
-    const face = { i, no, name: '', area, peri, ch: 0, poly: P, cx: r3(P.reduce((s, q) => s + q[0], 0) / P.length), cy: r3(P.reduce((s, q) => s + q[1], 0) / P.length), hand: true, ...(rescued ? { rescued: true } : {}) };
+    const face = { i, no, name: '', area, peri, ch: 0, poly: P, cx: r3(P.reduce((s, q) => s + q[0], 0) / P.length), cy: r3(P.reduce((s, q) => s + q[1], 0) / P.length), hand: true, ...(rescued ? { rescued: true } : {}), ...(recoveredOpen.length ? { recoveredOpen } : {}) };
     p.drawing.plan = { ...old, faces: [...old.faces, face] };
     if (replace) p.drawing.faceOff = { ...p.drawing.faceOff, [replace.i]: true };
     meas.pts = []; meas.redo = []; mode = 'room'; sel.clear(); sel.add(i);
@@ -1120,26 +1120,39 @@ function stepRooms(ctx) {
             const dimensionKeys = new Set(dimensionBands(scopedLines, drawing.src2?.texts || [])
               .filter(dimension => dimension.line).map(dimension => keyOfLine(dimension.line)));
             const wallCandidates = scopedLines.filter(line => !dimensionKeys.has(keyOfLine(line)));
-            const result = graphRoomAt(wallCandidates, x, y, scope?.box);
+            let result = graphRoomAt(wallCandidates, x, y, scope?.box), detailsRemoved = 0;
+            if (!result.candidate && drawing.src2?.detailSegs?.length) {
+              const detailKeys = new Set(drawing.src2.detailSegs.map(keyOfLine));
+              const reduced = wallCandidates.filter(line => !detailKeys.has(keyOfLine(line)));
+              if (reduced.length < wallCandidates.length) {
+                const retry = graphRoomAt(reduced, x, y, scope?.box);
+                if (retry.candidate) { result = retry; detailsRemoved = wallCandidates.length - reduced.length; }
+              }
+            }
             const rectangle = result.candidate ? null : roomAtUnpickedPoint(wallCandidates, x, y);
             const fallback = rectangle && (!scope || rectangle.every(([px, py]) =>
               px >= scope.box[0] && px <= scope.box[2] && py >= scope.box[1] && py <= scope.box[3])) ? rectangle : null;
-            const points = result.candidate?.points || fallback;
+            const corrected = result.candidate
+              ? straightenDoorThresholds(result.candidate.points, drawing.doors || []) : null;
+            const points = corrected?.points || fallback;
+            const openings = corrected?.runs || [];
             const counts = `対象図の線 ${scopedLines.length}本、寸法線を除外 ${scopedLines.length - wallCandidates.length}本、周辺 ${result.local}本、閉じた輪郭 ${result.faces ?? '未計算'}件`;
             const area = points ? polyArea(points) : 0;
-            const canAdd = !!points && (!containing || (!owner().has(containing.i) && area < containing.area * 0.85));
+            const canAdd = !!points && (!containing || (!owner().has(containing.i) && (area < containing.area * 0.85 || (openings.length > 0 && pip(containing.cx, containing.cy, points)))));
             const method = result.candidate ? '交点を使う区画エンジン' : '矩形の再探索';
             const message = [counts, points ? `候補 ${fmt(area, 2)}㎡（${method}）` : '閉じた候補がありません',
               containing ? `元の区画 ${fmt(containing.area, 2)}㎡` : '',
+              detailsRemoved ? '細かい線のグループを除外 ' + detailsRemoved + '本' : '',
+              openings.length ? '敷居で閉じ直した開口 ' + openings.map(run => Math.round(run.len * 1000) + 'mm').join('・') : '',
               result.joins?.length ? `30mm以内の継ぎ目を ${result.joins.length} か所補完` : '',
               canAdd && containing ? '追加すると元の区画を拾い対象から外します' : ''].filter(Boolean).join(' · ');
             rescuePreview = points;
             paintSel();
             const layers = [plan.segs || [], scopedLines, fallback ? wallCandidates : result.inputLines.map(l => [l.x1,l.y1,l.x2,l.y2])];
-            const accepted = await showTakeoffTrace({ x, y, layers, joins: result.joins, existing: containing?.poly, candidate: points, summary: message, accept: canAdd });
+            const accepted = await showTakeoffTrace({ x, y, layers, joins: [...(result.joins || []), ...openings.map(run => ({x1:run.a[0],y1:run.a[1],x2:run.b[0],y2:run.b[1]}))], existing: containing?.poly, candidate: points, summary: message, accept: canAdd });
             rescuePreview = null;
             if (p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
-            if (accepted) addManualFace(points, true, containing);
+            if (accepted) addManualFace(points, true, containing, openings);
             else paintSel();
             return;
           }
@@ -1271,6 +1284,7 @@ function stepRooms(ctx) {
         if (cad) {
           /* 新しい読み取り・段階3：壁ではなさそうな線のまとまり（細かい線・寸法・表や図枠）を外して、区画を探し直した結果も一緒にもらう（別に覚えるだけ） */
           res = await readWithFixtures(cad, { step: showStep, regroup: (out, raw) => {
+            out.detailSegs = detailGroups(raw);
             try { const A1 = analyzeFrame({ segs: out.longSegs && out.longSegs.length ? out.longSegs : out.plan.segs, faces: out.plan.faces, texts: out.texts || [], fixtures: out.fixtures || [], doors: out.doorList || [] });
               const g = groupRoles({ segs: raw.segs, groups: raw.groups, texts: out.texts || [], regions: A1.regions });
               out.roles = {}; Object.keys(g.off).forEach(i => { const r = g.off[i], o = g.stats.find(x => x.gi === +i); out.roles[r] = (out.roles[r] || 0) + (o ? o.n : 0); });
@@ -1286,7 +1300,7 @@ function stepRooms(ctx) {
         p.drawing = { fileName: (cad ? [cad] : files).map(f => f.name).join('、'), at: Date.now(), plan: res.plan, fixtures: cad ? res.fixtures : null, open: cad ? res.open : null, doors: cad ? (res.doorList || []) : [], fixG: cad ? res.fixG : '', fixGd: cad ? res.fixGd : '' };
         /* 新しい読み取り（js/reader2）：図枠・表の印を作って覚えておく。今の読み取りの結果（区画・器具）は変えない。画面に出すのは「新しい読み取り」を選んだ時だけ */
         /* 解析を後で作り直せるように、文字・長い線・ドアを覚えておく（解析の作りを直した時、開いただけで新しい解析になる） */
-        if (cad) p.drawing.src2 = { texts: res.texts || [], segs: res.longSegs && res.longSegs.length ? res.longSegs : [], doors: res.doorList || [] };
+        if (cad) p.drawing.src2 = { texts: res.texts || [], segs: res.longSegs && res.longSegs.length ? res.longSegs : [], doors: res.doorList || [], detailSegs: res.detailSegs || [] };
         if (cad) { try { p.drawing.analysis = analyzeFrame({ segs: res.longSegs && res.longSegs.length ? res.longSegs : res.plan.segs, faces: res.plan.faces, texts: res.texts || [], fixtures: res.fixtures || [], doors: res.doorList || [] }); } catch (e2) { console.warn('新しい読み取りの解析に失敗', e2); } }
         if (cad && res.v2) { try { const P2 = { faces: res.v2.faces }; orderFacesOf(P2);
           /* 扉の無い開口は「区画の辺に壁の線が無い所」で決めるので、区画の形が壁の線に沿っていないと、辺のほとんどが開口になる。

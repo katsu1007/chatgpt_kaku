@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addRoomOutlines, checkDxfLines, graphRoomAt, linesInSheet } from '../js/geometry-check.js';
+import { addRoomOutlines, checkDxfLines, graphRoomAt, linesInSheet, straightenDoorThresholds } from '../js/geometry-check.js';
 import { dxf } from '../js/cad.js';
 
 const polygon = [[0,0],[4,0],[4,2],[2,2],[2,4],[0,4]];
@@ -41,4 +41,19 @@ test('a 20 mm collinear discontinuity is traceable and a doorway is not closed',
   assert.equal(result.inputLines.length,5);
   assert.equal(graphRoomAt(withGap(0.8),1,1).candidate,null);
   assert.equal(graphRoomAt(withGap(0.8),1,1).joins.length,0);
+});
+
+test('a recognized door swing is replaced by its threshold and retains an opening', () => {
+  const arc = Array.from({length:9}, (_,i) => {
+    const angle = Math.PI / 2 * (1-i/8);
+    return [0.8*Math.cos(angle),0.8*Math.sin(angle)];
+  });
+  const room = [[0,0],...arc,[3,0],[3,3],[-1,3],[-1,0]];
+  const door = {c:[0,0],m:[Math.sqrt(0.32),Math.sqrt(0.32)],r:0.8};
+  const result = straightenDoorThresholds(room,[door]);
+  assert.equal(result.runs.length,1);
+  assert.equal(result.runs[0].len,0.8);
+  assert.equal(result.points.length,6);
+  assert.ok(result.points.some(([x,y])=>x===-1&&y===0));
+  assert.deepEqual(straightenDoorThresholds(room,[{...door,m:[-1,-1]}]).points,room);
 });

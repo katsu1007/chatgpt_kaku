@@ -134,3 +134,66 @@ export function linesInSheet(lines, box) {
     y >= box[1] - 0.001 && y <= box[3] + 0.001;
   return lines.filter(([x1, y1, x2, y2]) => within(x1, y1) && within(x2, y2));
 }
+
+const signedArea = points => points.reduce((sum, a, i) => {
+  const b = points[(i + 1) % points.length];
+  return sum + a[0] * b[1] - b[0] * a[1];
+}, 0) / 2;
+
+export function straightenDoorThresholds(points, doors) {
+  let polygon = points;
+  const runs = [];
+  for (const { c, m, r } of doors) {
+    if (!c || !m || !(r >= 0.45 && r <= 1.4) || Math.abs(Math.hypot(m[0]-c[0],m[1]-c[1])-r) > 0.06) continue;
+    const distance = p => Math.hypot(p[0]-c[0],p[1]-c[1]);
+    const choices = [];
+    for (const step of [1,-1]) {
+      const ring = step > 0 ? polygon : [...polygon].reverse();
+      const sign = Math.sign(signedArea(ring));
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i];
+        if (distance(a) > 0.035) continue;
+        let leaf = null, mid = false, arcPoints = 0;
+        for (let n = 1; n < Math.min(40,ring.length-2); n++) {
+          const b = ring[(i+n)%ring.length], radius = distance(b);
+          if (radius > r+0.04) break;
+          if (Math.abs(radius-r) > 0.035) {
+            if (leaf) break;
+            continue;
+          }
+          arcPoints++;
+          if (Math.hypot(b[0]-m[0],b[1]-m[1]) <= r*0.24) mid = true;
+          const dx = b[0]-a[0], dy = b[1]-a[1], len = Math.hypot(dx,dy);
+          if (Math.min(Math.abs(dx),Math.abs(dy)) > 0.035 || !len) continue;
+          if (!leaf) { leaf = [dx/len,dy/len]; continue; }
+          if (!mid || arcPoints < 5 || Math.abs((dx*leaf[0]+dy*leaf[1])/len) > 0.2) continue;
+          const replacement = [a, ...Array.from({length:ring.length-n}, (_, k) => ring[(i+n+k)%ring.length])];
+          const gain = Math.abs(signedArea(replacement))-Math.abs(signedArea(ring));
+          if (gain < r*r*0.5 || gain > r*r) continue;
+          choices.push({ points: step > 0 ? replacement : replacement.reverse(),
+            run: { ty:'d',len:Math.round(len*1000)/1000,a,b,n:[sign*dy/len,-sign*dx/len] }, gain, error: distance(a) + Math.abs(radius-r) });
+          break;
+        }
+      }
+    }
+    // If both ring directions find the same chord, retain just one of them.
+    choices.sort((a,b) => a.error-b.error || b.gain-a.gain);
+    if (!choices.length || choices.some(other => Math.hypot(other.run.b[0]-choices[0].run.b[0],other.run.b[1]-choices[0].run.b[1]) > 0.05)) continue;
+    polygon = choices[0].points;
+    runs.push(choices[0].run);
+  }
+  return { points: polygon, runs };
+}
+
+export function detailGroups(raw) {
+  const stats = raw.groups.map(() => ({ count:0, short:0, length:0 }));
+  for (const [x1,y1,x2,y2,i] of raw.segs) {
+    const info = stats[i];
+    if (!info || !raw.groups[i].on) continue;
+    const len = Math.hypot(x2-x1,y2-y1);
+    info.count++; info.length += len;
+    if (len < 0.15) info.short++;
+  }
+  const fine = new Set(stats.flatMap((s,i) => s.count >= 200 && s.short/s.count >= 0.995 && s.length/s.count < 0.04 ? [i] : []));
+  return raw.segs.filter(line => fine.has(line[4])).map(line => line.slice(0,4));
+}
