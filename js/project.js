@@ -344,7 +344,12 @@ export function sheetsOf(d) {
 }
 /* 使わない図の中の区画（区画の真ん中が図枠の中）に「除外」の印 */
 export function sheetMarks(d) {
-  return multiSheetFaceMarks(d.plan?.faces || [], sheetsOf(d));
+  const faces = d.plan?.faces || [];
+  const marks = multiSheetFaceMarks(faces, sheetsOf(d));
+  for (const face of faces) if (face.officeFrame) marks[face.i] = {
+    s: 'out', hide: true, type: 'sheet-boundary', why: '図枠全体の輪郭は拾いから外しています'
+  };
+  return marks;
 }
 /* 表題欄の工事名称（どちらの読み取りでも出す）。案件の名前と違う時だけ「案件の名前に入れる」 */
 /* 文字を覚えていない前の版の図面：図の分け方・工事名称は読み直さないと出ない。その事を先に知らせる（後で気付かないように） */
@@ -1127,12 +1132,12 @@ function stepRooms(ctx) {
       d.faceRepair = 1;
       touch(p); rebaseUndo(p);
     }
-    if (d?.plan && d.v2?.faces?.length && d.src2?.texts?.length && !d.officeRepair && d.reader !== 'v2') {
+    if (d?.plan && d.v2?.faces?.length && d.src2?.texts?.length && d.officeRepair !== 2 && d.reader !== 'v2') {
       const protectedIds = new Set([...owner().keys(), ...Object.keys(d.faceOff || {}).map(Number),
         ...Object.keys(d.faceJoin || {}).map(Number), ...Object.values(d.faceJoin || {}).map(Number),
         ...(d.lights || []).map(light => light.face), ...(d.places || []).flatMap(place => place.faces || []),
         ...sel]);
-      const plan = repairOfficeFaces(d.plan, d.v2, d.analysis?.sheets || [], d.src2.texts, protectedIds);
+      const plan = repairOfficeFaces(d.plan, d.v2, d.analysis?.sheets || [], d.src2.texts, protectedIds, d.analysis?.marks);
       if (plan !== d.plan) {
         const analysis = analyzeFrame({ segs: d.src2.segs?.length ? d.src2.segs : plan.segs,
           faces: plan.faces, texts: d.src2.texts, fixtures: d.fixtures || [], doors: d.doors || [] });
@@ -1140,9 +1145,9 @@ function stepRooms(ctx) {
         if (d.open) d.open = Object.fromEntries(Object.entries(d.open).filter(([id]) => ids.has(id)));
         d.plan = plan;
         d.analysis = analysis;
-        d.officeRepair = 1;
+        d.officeRepair = 2;
         touch(p); rebaseUndo(p);
-      } else d.officeRepair = 1;
+      } else d.officeRepair = 2;
     }
     body.innerHTML = drawingCard(p) + `<div class="rooms">${p.rooms.map((r, i) => roomCard(r, i, p)).join('') || `<div class="card empty"><b>まだ部屋がありません</b>下のボタンで部屋を足してください。</div>`}</div>
       <div class="addbar" style="margin-top:12px"><button class="btn primary" id="addRoom">${icon('plus')}部屋を足す</button>

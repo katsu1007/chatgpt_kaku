@@ -76,3 +76,22 @@ test('office recovery requires wall support and preserves conflicting or registe
   const unsupported = { ...plan, segs: plan.segs.slice(0, 2) };
   assert.equal(recover(unsupported), unsupported);
 });
+
+test('office recovery uses the corresponding existing floor only when the target walls support it', () => {
+  const rect = (i, x, y, width, height) => ({ i, area: width * height, peri: 2 * (width + height),
+    poly: [[x,y], [x+width,y], [x+width,y+height], [x,y+height]] });
+  const source = rect(10, 10, 0, 8, 5);
+  const target = rect(11, 0, 0, 8, 5);
+  const fragments = Array.from({ length: 5 }, (_, i) => rect(i, i + 1, 2, 0.75, 1));
+  const segs = target.poly.map((p, i) => [...p, ...target.poly[(i + 1) % 4]]);
+  const plan = { faces: fragments, segs };
+  const labels = [{ t: '事務室', x: 11.5, y: 2.5 }, { t: '事務室', x: 1.5, y: 2.5 },
+    { t: '机テーブル', x: 3, y: 2.5 }, { t: '椅子', x: 4, y: 2.5 }];
+  const sheets = [{ title: '1階現況', kind: 'now', box: [9,-1,19,6] },
+    { title: '1階改修', kind: 'plan', box: [-1,-1,9,6] }];
+  const recover = (d, floors) => repairOfficeFaces(d, { faces: [source] }, floors, labels, new Set());
+  assert.deepEqual(recover(plan, sheets).faces.map(f => [f.i, f.area]), [[0, 40]]);
+  assert.equal(recover(plan, [sheets[0], { ...sheets[1], title: '2階改修' }]), plan);
+  const changedWall = { ...plan, segs: segs.slice(0, 2) };
+  assert.equal(recover(changedWall, sheets), changedWall);
+});

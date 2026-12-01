@@ -1,6 +1,7 @@
 import { buildPlanarGraph } from '../original/planar-geometry.js';
 import { dimensionBands } from './reader2/index.js';
 import { pip } from './lighting.js';
+import { joinTexts } from './reader2/text.js';
 
 function inside(x, y, points) {
   let hit = false;
@@ -292,36 +293,95 @@ function perimeterSupport(points, segments, [left, bottom, right, top]) {
   return total ? supported / total : 0;
 }
 
-export function repairOfficeFaces(plan, alternate, sheets, texts, protectedIds) {
+const withinSheet = (inner, outer) => inner[0] > outer[0] && inner[1] > outer[1] &&
+  inner[2] < outer[2] && inner[3] < outer[3];
+
+function sameFloorOfficeCandidates(candidates, sheets, office) {
+  const floor = sheet => {
+    const match = String(sheet.title || '').normalize('NFKC').match(/^(地下)?\s*(\d+)\s*階/);
+    return match ? Number(match[2]) * (match[1] ? -1 : 1) : null;
+  };
+  const options = [];
+  for (const source of sheets.filter(sheet => sheet.kind === 'now' && floor(sheet) !== null)) {
+    const targets = sheets.filter(sheet => sheet.kind === 'plan' && floor(sheet) === floor(source) &&
+      Math.abs(sheet.box[2] - sheet.box[0] - (source.box[2] - source.box[0])) <= 0.12 &&
+      Math.abs(sheet.box[3] - sheet.box[1] - (source.box[3] - source.box[1])) <= 0.12);
+    if (targets.length !== 1) continue;
+    const target = targets[0], dx = target.box[0] - source.box[0], dy = target.box[1] - source.box[1];
+    for (const face of candidates) {
+      if (!withinSheet(faceBounds(face.poly), source.box)) continue;
+      const label = office.filter(text => pip(text.x, text.y, face.poly));
+      if (label.length !== 1) continue;
+      const poly = face.poly.map(([x, y]) => [x + dx, y + dy]);
+      const targetLabels = office.filter(text => pip(text.x, text.y, poly));
+      if (targetLabels.length === 1 && targetLabels[0].t === label[0].t)
+        options.push({ ...face, poly, target });
+    }
+  }
+  return options;
+}
+
+function nearOutline([x, y], points) {
+  return points.some(([a, b], i) => {
+    const [c, d] = points[(i + 1) % points.length], dx = c - a, dy = d - b;
+    const fraction = Math.max(0, Math.min(1, ((x - a) * dx + (y - b) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(x - a - dx * fraction, y - b - dy * fraction) <= 0.18;
+  });
+}
+
+function targetDoorRuns(open, outline) {
+  const doors = [];
+  for (const run of Object.values(open || {}).flat()) {
+    if (run.ty !== 'd' || !run.n || !nearOutline(run.a, outline) || !nearOutline(run.b, outline)) continue;
+    const x = (run.a[0] + run.b[0]) / 2, y = (run.a[1] + run.b[1]) / 2;
+    const dx = run.n[0] * 0.25, dy = run.n[1] * 0.25;
+    if (!pip(x - dx, y - dy, outline) || pip(x + dx, y + dy, outline)) continue;
+    if (doors.some(other => Math.hypot(x - (other.a[0] + other.b[0]) / 2,
+        y - (other.a[1] + other.b[1]) / 2) < 0.25)) continue;
+    doors.push(run);
+  }
+  return doors;
+}
+
+export function repairOfficeFaces(plan, alternate, sheets, texts, protectedIds, marks = {}) {
   if (!alternate?.faces?.length || !texts?.length || !sheets.length) return plan;
-  const annotate = texts.map(text => ({ ...text, t: String(text.t).normalize('NFKC').trim() }));
+  const annotate = joinTexts(texts).texts.map(text => ({ ...text, t: text.t.normalize('NFKC').trim() }));
   const office = annotate.filter(({ t }) => /^(?:事務(?:所|室|スペース)?|オフィス|.+課[・･]事務)$/.test(t));
   if (!office.length) return plan;
-  const furnishing = annotate.filter(({ t }) => /^(?:書棚|複合機|(?:[ィイ]ス|椅子)|.*(?:デスク|テーブル|キャビネット|デスクパネル))$/.test(t));
+  const furnishing = annotate.filter(({ t }) => /^(?:書棚|複合機|(?:[ィイ]ス|椅子)|受付カウンター|Interlink-R|.*(?:デスク|テーブル|キャビネット|デスクパネル))$/.test(t));
   const enclosedRoom = annotate.filter(({ t }) => /^(?:PS|EPS|DS|EV|階段(?:室)?|トイレ|[男女]子トイレ|機械室|倉庫)$/.test(t));
   const insideFace = (face, text) => pip(text.x, text.y, face.poly);
+  const candidates = alternate.faces.filter(face => face.area >= 12 && face.area <= 160 &&
+    face.poly?.length >= 3 && alternate.analysis?.marks?.[face.i]?.s !== 'out');
+  const transferred = sameFloorOfficeCandidates(candidates, sheets, office);
   let faces = plan.faces;
-  for (const candidate of alternate.faces) {
-    if (!(candidate.area >= 12 && candidate.area <= 160) || !candidate.poly?.length ||
-        alternate.analysis?.marks?.[candidate.i]?.s === 'out') continue;
+  for (const candidate of [...transferred, ...candidates]) {
     const roomLabel = office.find(text => insideFace(candidate, text));
     if (!roomLabel || furnishing.filter(text => insideFace(candidate, text)).length < 2 ||
         enclosedRoom.some(text => insideFace(candidate, text))) continue;
     const bounds = faceBounds(candidate.poly);
-    const withinSheet = (inner, outer) => inner[0] > outer[0] && inner[1] > outer[1] &&
-      inner[2] < outer[2] && inner[3] < outer[3];
     const scoped = sheets.filter(sheet => sheet.kind !== 'table' && withinSheet(bounds, sheet.box));
-    if (scoped.length !== 1 || perimeterSupport(candidate.poly, plan.segs || [], bounds) < 0.82) continue;
+    if (scoped.length !== 1 || (candidate.target && scoped[0] !== candidate.target) ||
+        perimeterSupport(candidate.poly, plan.segs || [], bounds) < (candidate.target ? 0.89 : 0.82)) continue;
 
-    const fragments = [];
+    const fragments = [], frames = new Set();
     let conflict = false;
     for (const face of faces) {
       if (!face.poly?.length) continue;
       const box = faceBounds(face.poly);
       if (box[0] >= bounds[2] || box[1] >= bounds[3] || box[2] <= bounds[0] || box[3] <= bounds[1]) continue;
+      const sheetBox = scoped[0].box;
+      const sheetArea = (sheetBox[2] - sheetBox[0]) * (sheetBox[3] - sheetBox[1]);
+      if (!face.hand && !protectedIds.has(face.i) && marks[face.i]?.type === 'frame' &&
+          face.area >= sheetArea * 0.8 && candidate.poly.every(([x, y]) => pip(x, y, face.poly))) {
+        frames.add(face.i);
+        continue;
+      }
       const overlap = overlapCoverage(face.poly, box, candidate.poly);
       if (overlap.area < 0.1) continue;
-      if (overlap.fraction < 0.985 || face.area > candidate.area * 0.35 || face.hand ||
+      const rasterEdge = candidate.target && face.area <= 3 && overlap.fraction >= 0.92 &&
+        overlap.area * (1 / overlap.fraction - 1) <= 0.15;
+      if ((!rasterEdge && overlap.fraction < 0.985) || face.area > candidate.area * 0.35 || face.hand ||
           face.recoveredOpen || (face.name && face.name.trim() !== roomLabel.t) ||
           protectedIds.has(face.i) || !withinSheet(box, scoped[0].box)) {
         conflict = true;
@@ -332,13 +392,13 @@ export function repairOfficeFaces(plan, alternate, sheets, texts, protectedIds) 
     if (conflict || fragments.length < 5 || fragments.filter(face => face.area <= 5).length < 4) continue;
     const anchor = fragments.find(face => insideFace(face, roomLabel));
     if (!anchor) continue;
-    const runs = alternate.open?.[candidate.i] || [];
+    const runs = candidate.target ? targetDoorRuns(alternate.open, candidate.poly) : alternate.open?.[candidate.i] || [];
     const gaps = runs.filter(run => run.ty !== 'd').reduce((total, run) => total + run.len, 0);
     const openings = gaps > candidate.peri * 0.3 ? runs.filter(run => run.ty === 'd') : runs;
     const replaced = new Set(fragments.map(face => face.i));
     faces = faces.filter(face => !replaced.has(face.i) || face === anchor).map(face =>
       face === anchor ? { ...face, poly: candidate.poly, area: candidate.area, peri: candidate.peri,
-        cx: roomLabel.x, cy: roomLabel.y, name: roomLabel.t, recoveredOpen: openings, officeRecovered: true } : face);
+        cx: roomLabel.x, cy: roomLabel.y, name: roomLabel.t, recoveredOpen: openings, officeRecovered: true } : frames.has(face.i) ? { ...face, officeFrame: true } : face);
   }
   return faces === plan.faces ? plan : { ...plan, faces };
 }
