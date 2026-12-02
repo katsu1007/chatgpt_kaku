@@ -159,15 +159,23 @@ export const FIX_WORDS = { toilet: ['便器', 'トイレ'], urinal: ['小便器'
 
 /* 部屋（区画の組み合わせ）の、壁から引く開口。前のKAKUと同じ決め方：
  * 部屋の中の境目（となりの区画も同じ部屋）は数えない。ドアは幅×高さ（2.0m、天井が低い時は天井高−5cm）、扉の無い開口は幅×天井高 */
-export function roomOpenRuns(faceIds, plan, open) {
+export function roomOpeningCandidates(faceIds, plan, open) {
   const pip = (x, y, poly) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
   const out = [];
-  faceIds.forEach(i => (plan.faces.find(face => face.i === i)?.recoveredOpen || open[i] || []).forEach(run => {
-    const mx = (run.a[0] + run.b[0]) / 2, my = (run.a[1] + run.b[1]) / 2;
-    const inner = [0.1, 0.2, 0.35].some(o => { const x = mx + run.n[0] * o, y = my + run.n[1] * o; return faceIds.some(j => { if (j === i) return false; const f = plan.faces.find(z => z.i === j); return f && pip(x, y, f.poly); }); });
-    if (!inner) out.push({ ty: run.ty, len: run.len });
-  }));
+  faceIds.forEach(i => {
+    const face = plan.faces.find(face => face.i === i);
+    (face?.recoveredOpen || open?.[i] || []).forEach(run => {
+      if (!run.a || !run.b || !run.n) return;
+      const mx = (run.a[0] + run.b[0]) / 2, my = (run.a[1] + run.b[1]) / 2;
+      const inner = [0.1, 0.2, 0.35].some(o => { const x = mx + run.n[0] * o, y = my + run.n[1] * o; return faceIds.some(j => { if (j === i) return false; const f = plan.faces.find(z => z.i === j); return f && pip(x, y, f.poly); }); });
+      if (!inner) out.push({ ...run, recovered: !!face?.recoveredOpen && !face.officeRecovered });
+    });
+  });
   return out;
+}
+
+export function roomOpenRuns(faceIds, plan, open) {
+  return roomOpeningCandidates(faceIds, plan, open).map(({ ty, len }) => ({ ty, len }));
 }
 
 /* 照明の自動配置：前のKAKUの並べ方（壁から60cm＋均等割り、細い所は器具の先との真ん中に一列、列そろえ、欠き込み・斜めの壁の手直し）を

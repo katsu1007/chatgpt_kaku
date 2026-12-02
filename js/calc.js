@@ -269,6 +269,8 @@ export function check(project, opt = DEFAULTS) {
   const add = (level, msg, ref) => out.push({ level, msg, ...ref });
   rooms.forEach(r => {
     const g = roomGeom(r, o);
+    if (r.wallOpeningReview?.unresolved > 0 && !r.openOff) add('warn',
+      `「${r.name || '名前なし'}」は開口 ${r.wallOpeningReview.unresolved}か所の控除を保留しています。壁の数量を確認してください。`, { roomId: r.id });
     if (!(g.floor > 0)) add('warn', `「${r.name || '名前なし'}」の広さが0です。寸法を入れてください。`, { roomId: r.id });
     if (r.shape !== 'free' && (num(r.w) > 50 || num(r.d) > 50)) add('warn', `「${r.name}」の寸法が50mを超えています。mm で入れていないか確かめてください。`, { roomId: r.id });
     if (num(r.h) > 0 && (num(r.h) < 1.8 || num(r.h) > 6)) add('warn', `「${r.name}」の天井高 ${num(r.h)}m を確かめてください。`, { roomId: r.id });

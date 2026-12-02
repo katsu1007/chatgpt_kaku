@@ -11,10 +11,11 @@ import { groupRoles, ROLE } from './reader2/lines.js';
 import { roomEvidenceInSheet } from './reader2/sheets.js';
 import { classifyRoomLines } from './reader2/room-lines.js';
 import { roomFromThresholds } from './reader2/room-boundaries.js';
+import { measuredWallLength, verifyWallOpenings, wallLineKey } from './reader2/wall-openings.js';
 import { modelFor, normalizeText } from './reader2/text.js';
 import { SYS, MANY, sysOptions, rebuild, PIPE_LOSS } from './piping.js';
 import { importDrawing, faceInteriorPoint, groupGeom, roomHoles, planCH, orderFaces as orderFacesOf } from './drawing.js';
-import { readWithFixtures, oldFaceLights, roomOpenRuns, FIX_NAMES, FIX_ITEMS, FIX_WORDS } from './legacy.js';
+import { readWithFixtures, oldFaceLights, roomOpeningCandidates, FIX_NAMES, FIX_ITEMS, FIX_WORDS } from './legacy.js';
 import { planView, roomColor } from './planview.js';
 import { USES, DEF_LM, needCount, pitchFor, luxOf, wirePlan, cableQty, pip, polyD } from './lighting.js';
 /* iPhone・iPad では、選べるファイルの種類を絞ると .jww・.jwc・.dxf が灰色になって選べない（iPhone がこの拡張子を知らないため）。
@@ -237,6 +238,7 @@ function roomCard(r, i, p) {
         <div><button class="btn sm" data-act="addWin">${icon('plus')}窓を足す</button></div></div>
     </details>
     ${openingReviewRow(r)}
+    ${r.wallOpeningReview?.unresolved > 0 && !r.openOff ? `<p class="small muted" style="margin:8px 0 0">未確認の開口 ${r.wallOpeningReview.unresolved}か所（計 ${fmt(r.wallOpeningReview.unresolvedWidth, 2)}m）は壁・巾木の控除を保留しています。</p>` : ''}
     ${(r.openRuns || []).length ? `<label class="row small muted" style="gap:8px;margin-top:10px"><input type="checkbox" data-open-toggle ${r.openOff ? '' : 'checked'} style="width:20px;height:20px">図面で見つけたドア・開口を壁の面積から引く（引く時は、上の「ドア」の数は使いません）</label>` : ''}
     <div class="chips" data-out="room:${r.id}"></div>
   </div>`;
@@ -491,13 +493,13 @@ function fixLinesDialog(p, after) {
 }
 
 /* 一番近い線（壁の解体で線をタップした時） */
-function nearestSeg(plan, x, y, tol) {
+function nearestSeg(plan, x, y, tol, skip) {
   let best = -1, bd = tol;
   plan.segs.forEach((s, i) => {
     const dx = s[2] - s[0], dy = s[3] - s[1], L2 = dx * dx + dy * dy; if (!L2) return;
     const t = Math.max(0, Math.min(1, ((x - s[0]) * dx + (y - s[1]) * dy) / L2));
     const d = Math.hypot(s[0] + t * dx - x, s[1] + t * dy - y);
-    if (d < bd) { bd = d; best = i; }
+    if (d < bd && !skip?.(s)) { bd = d; best = i; }
   });
   return best;
 }
@@ -720,6 +722,14 @@ function stepRooms(ctx) {
     L.forEach(q => { const h0 = Math.min(q.g || med, med * 2); q.h = Math.max(0.03, Math.min(h0, isFinite(q.r) ? q.r / Math.max(1, wOf(q.s)) : h0)); delete q.g; delete q.r; });
     rtList = L; return rtList; };
   const textMarksOf = () => allTexts();
+  let wallDimensionCache;
+  const wallDimensions = d => {
+    const lines = d.plan.segs || [], texts = d.src2?.texts;
+    if (wallDimensionCache?.lines !== lines || wallDimensionCache?.texts !== texts) {
+      wallDimensionCache = { lines, texts, keys: new Set(texts?.length ? verifiedDimensionLines(lines, texts).map(wallLineKey) : []) };
+    }
+    return wallDimensionCache.keys;
+  };
   let dimensionCache;
   const dimensionMarks = () => {
     const d = p.drawing;
@@ -755,7 +765,27 @@ function stepRooms(ctx) {
     } catch (e) { console.warn('穴を数えられませんでした', e); }
     return { area: Math.round((g.area + h.area) * 100) / 100, perim: g.perim, holes: h.area > 0 ? { area: h.area, cs: h.cs, runs: h.runs } : null }; };
   const setGeo = (r) => { const g = geoOf(r.faces); r.area = r.noHoles && g.holes ? Math.round((g.area - g.holes.area) * 100) / 100 : g.area; r.perim = g.perim; if (g.holes) r.holes = g.holes; else delete r.holes; };
-  const regeo = (r) => { const plan = p.drawing.plan; setGeo(r); if (p.drawing.open) r.openRuns = roomOpenRuns(r.faces, plan, p.drawing.open); };
+  const wallOpeningsOf = (d, ids) => {
+    if (!d.open) return { openRuns: [] };
+    const candidates = roomOpeningCandidates(ids, d.plan, d.open);
+    const openRuns = candidates.map(({ ty, len }) => ({ ty, len }));
+    if (!d.src2 || !candidates.length || !candidates.some(run => run.ty === 'g' || !run.recovered)) return { openRuns };
+    const sheets = d.analysis?.sheets || [];
+    let evidence = { lines: d.plan.segs || [], texts: d.src2.texts || [], doors: d.doors || [] };
+    if (sheets.length) {
+      const selected = d.plan.faces.filter(face => ids.includes(face.i));
+      const scopes = selected.map(face => roomRegistrationSheet(face, sheets));
+      if (!scopes[0] || !scopes.every(scope => scope === scopes[0])) return { openRuns };
+      evidence = roomEvidenceInSheet(scopes[0], sheets, evidence.lines, evidence.texts, evidence.doors);
+    }
+    const { openRuns: verified, review } = verifyWallOpenings(candidates, evidence.lines, evidence.texts, evidence.doors);
+    return { openRuns: verified, ...(review.unresolved || review.backed || review.joinedDoors ? { wallOpeningReview: review } : {}) };
+  };
+  const regeo = r => {
+    setGeo(r);
+    delete r.wallOpeningReview;
+    Object.assign(r, wallOpeningsOf(p.drawing, r.faces));
+  };
   /* ある区画の隣の区画（接している長さがいちばん長い物）。辺の両側 20cm の点を調べる */
   /* ほかの区画を2つ以上中に含む区画（図枠の内側・建物の外まわり）。まとめ先にしない */
   const wrapsF = (f, F) => { if (!f.poly || f.poly.length < 3) return false; let k = 0; for (const o of F) { if (o !== f && o.area < f.area && pip(o.cx, o.cy, f.poly) && ++k >= 2) return true; } return false; };
@@ -865,7 +895,7 @@ function stepRooms(ctx) {
     if (mode !== 'room') {
       const bar = body.querySelector('#dwgBar');
       if (mode === 'wall') {
-        const len = wway === 'seg' ? [...wsel].reduce((a, i) => a + segLen(p.drawing.plan.segs[i]), 0) : wpts.reduce((a, q, i) => i ? a + Math.hypot(q[0] - wpts[i - 1][0], q[1] - wpts[i - 1][1]) : 0, 0);
+        const len = wway === 'seg' ? measuredWallLength([...wsel].map(i => p.drawing.plan.segs[i]).filter(Boolean)) : wpts.reduce((a, q, i) => i ? a + Math.hypot(q[0] - wpts[i - 1][0], q[1] - wpts[i - 1][1]) : 0, 0);
         const dh = planCH(p.drawing.plan) || opts().ceilH, M = masterItems(), ls = state.wallSet || (state.wallSet = { demo: 'w-dW-cloth', base: '', fin: '' });
         const sel = (id, list, cur, none) => `<select class="in" id="${id}" style="min-height:40px">${none ? `<option value="">${none}</option>` : ''}${list.map(i => `<option value="${esc(i.id)}" ${i.id === cur ? 'selected' : ''}>${esc(i.name)}${i.spec ? ' ' + esc(i.spec) : ''}（${yen(i.price)}/${esc(i.unit)}）</option>`).join('')}</select>`;
         const has = wway === 'seg' ? wsel.size > 0 : wpts.length > 1;
@@ -1164,7 +1194,7 @@ function stepRooms(ctx) {
       const area = !includeHoles && geo.holes ? Math.round((geo.area - geo.holes.area) * 100) / 100 : geo.area;
       made.push({ id: uid('r'), name: names.join('・') || `区画 ${faces.map(face => face.no).join('・')}`, shape: 'free', area,
         perim: geo.perim, h: height, qty: 1, doors: 0, winCount: 0, windows: [], faces: ids, src: 'plan', color,
-        openRuns: d.open ? roomOpenRuns(ids, plan, d.open) : [],
+        ...wallOpeningsOf(d, ids),
         ...(geo.holes ? { holes: geo.holes, ...(!includeHoles ? { noHoles: true } : {}) } : {}) });
     }
     p.rooms.push(...made);
@@ -1244,15 +1274,13 @@ function stepRooms(ctx) {
       const keep = r.faces.filter(i => !registering.has(i));
       if (keep.length !== r.faces.length) {
         r.faces = keep;
-        if (keep.length) setGeo(r);
+        if (keep.length) regeo(r);
       }
     });
     p.rooms = p.rooms.filter(r => !(r.src === 'plan' && r.faces && !r.faces.length));
     const byNo = (a, b) => plan.faces.find(f => f.i === a).no - plan.faces.find(f => f.i === b).no;
     const groups = (each ? ids.sort(byNo).map(i => [i]) : [ids.sort(byNo)]).map(g => withJoined(g).filter(i => !blockedFace(i, bounds)));
     const made = createPlanRooms(groups, holesOn);
-    /* 区画を外した部屋の開口も決め直す */
-    if (p.drawing.open) p.rooms.forEach(r => { if (r.src === 'plan' && r.faces) r.openRuns = roomOpenRuns(r.faces, plan, p.drawing.open); });
     const n = made.length;
     const od = made.reduce((s, r) => s + (r.openRuns || []).filter(x => x.ty === 'd').length, 0), og = made.reduce((s, r) => s + (r.openRuns || []).filter(x => x.ty !== 'd').length, 0);
     sel.clear(); touch(p); draw();
@@ -1624,7 +1652,8 @@ function stepRooms(ctx) {
           }
           if (mode === 'wall' && wway === 'range') { wpts.push(snapAt(sc * 44)); paintSel(); return; }
           if (mode === 'wall') {
-            const i = nearestSeg(p.drawing.plan, x, y, sc * 18);
+            const d = p.drawing, dimensions = wallDimensions(d);
+            const i = nearestSeg(d.plan, x, y, sc * 18, line => dimensions.has(wallLineKey(line)));
             if (i >= 0) { if (wsel.has(i)) wsel.delete(i); else wsel.add(i); paintSel(); }
             return;
           }
@@ -1973,7 +2002,7 @@ function stepRooms(ctx) {
       if (a === 'cutCancel') { cutA = null; paintSel(); return; }
       if (a === 'wallAdd') {
         const segs = wway === 'seg' ? [...wsel] : null, pts = wway === 'range' ? wpts.map(q => [r3(q[0]), r3(q[1])]) : null;
-        const len = segs ? segs.reduce((s2, i) => s2 + segLen(p.drawing.plan.segs[i]), 0) : pts.reduce((s2, q, i) => i ? s2 + Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]) : 0, 0);
+        const len = segs ? measuredWallLength(segs.map(i => p.drawing.plan.segs[i]).filter(Boolean)) : pts.reduce((s2, q, i) => i ? s2 + Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]) : 0, 0);
         if (!(len > 0)) return;
         const h = Number($('#wH', body).value) || opts().ceilH, open = Math.max(0, Number($('#wOpen', body).value) || 0);
         const itemId = $('#wItem', body).value, baseId = $('#wBase', body).value, finId = $('#wFin', body).value, name = $('#wName', body).value.trim(), room = $('#wRoom', body).value, more = $('#wMore', body).value;
@@ -2022,7 +2051,7 @@ function stepRooms(ctx) {
       if (a === 'unassign') {
         const plan = p.drawing.plan, ids = new Set([...sel]);
         p.rooms.forEach(r => { if (!r.faces || !r.faces.some(i => ids.has(i))) return; r.faces = r.faces.filter(i => !ids.has(i));
-          if (r.faces.length) { setGeo(r); if (p.drawing.open) r.openRuns = roomOpenRuns(r.faces, plan, p.drawing.open);
+          if (r.faces.length) { regeo(r);
             if (/^区画 [\d・]+$/.test(r.name || '')) r.name = `区画 ${r.faces.map(i => (plan.faces.find(f => f.i === i) || {}).no).sort((x, y) => x - y).join('・')}`; } });
         const empty = p.rooms.filter(r => r.src === 'plan' && r.faces && !r.faces.length).map(r => r.id);
         p.rooms = p.rooms.filter(r => !empty.includes(r.id));
