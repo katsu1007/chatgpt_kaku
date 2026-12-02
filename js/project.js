@@ -1,4 +1,4 @@
-import { addRoomOutlines, checkDxfLines, detailGroups, graphRoomAt, linesInSheet, repairImportedFaces, repairOfficeFaces, straightenDoorThresholds, withoutContainedFurniture } from './geometry-check.js';
+import { addRoomOutlines, checkDxfLines, compareFloorReadings, detailGroups, graphRoomAt, linesInSheet, repairImportedFaces, repairOfficeFaces, straightenDoorThresholds, withoutContainedFurniture } from './geometry-check.js';
 import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet, showTakeoffTrace } from './field-tools.js';
 import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint, verifiedDimensionLines } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
@@ -1070,8 +1070,55 @@ function stepRooms(ctx) {
     toast(`区画${no}（${fmt(area, 2)}㎡・周り ${fmt(peri, 2)}m）を足しました。選んであるので、そのまま「終了：1部屋にする」で部屋にできます（区画を足す前には「元に戻す」で戻せません）`, { ms: 6000 });
     return;
   }
+  let floorReviewActive = false;
+  const floorReviewOf = (d, ids) => {
+    if (ids.length !== 1 || withJoined(ids).length !== 1 || !d.src2?.texts?.length) return null;
+    const face = d.plan.faces.find(f => f.i === ids[0]);
+    if (!face?.poly?.length || blockedFace(face.i, sheetMarks(d))) return null;
+    const scopes = (d.analysis?.sheets || []).filter(({ kind, box }) => kind !== 'table' && face.poly.every(([x, y]) =>
+      x > box[0] && x < box[2] && y > box[1] && y < box[3]));
+    if (scopes.length !== 1) return null;
+    const active = { faces: d.plan.faces, open: d.open, analysis: d.analysis };
+    const other = d.reader === 'v2' ? d.v1 : d.v2;
+    if (!other?.faces?.length) return null;
+    const [standard, alternate] = d.reader === 'v2' ? [other, active] : [active, other];
+    const scope = scopes[0].box, segments = linesInSheet(d.plan.segs || [], scope);
+    const result = compareFloorReadings(face, standard, alternate, segments, d.src2.texts, scope);
+    if (!result) return null;
+    const previous = p.rooms.find(r => r.src === 'plan' && r.faces?.includes(face.i));
+    return !previous || previous.faces.length === 1 ? { ...result, activeFace: face, standard, alternate, segments, otherVariant: other, previous } : null;
+  };
+  const showFloorReview = async (d, review) => {
+    const { x, y } = review.room;
+    const total = (face, variant) => groupGeom([face]).area +
+      roomHoles([face], variant.faces.filter(f => f !== face), d.plan.segs || [], d.fixtures || []).area;
+    const before = total(review.original, review.standard), alternate = total(review.alternative, review.alternate);
+    const patchArea = patches => fmt(patches.reduce((sum, patch) => sum + patch.area, 0), 2);
+    return showTakeoffTrace({ x, y, title: `${review.room.t}の床の輪郭を確認`,
+      layers: [review.segments], layerLabels: ['元図面'],
+      existing: [review.original.poly, review.alternative.poly], candidate: review.points,
+      patches: [
+        ...review.furniture.map(({ poly }) => ({ poly, color: '#17875048' })),
+        ...review.stairs.map(({ poly }) => ({ poly, color: '#df932d77' })),
+        ...review.other.map(({ poly }) => ({ poly, color: '#777aa547' }))
+      ], legend: '青線は2つの読み取り、緑線は床の候補。緑塗りは家具の下、橙は階段を含む差分、灰色は壁際などの差分。',
+      summary: `標準 ${fmt(before, 2)}㎡、新しい読み取り ${fmt(alternate, 2)}㎡。階段を含む ${patchArea(review.stairs)}㎡ の差分を分け、家具の下 ${patchArea(review.furniture)}㎡ を補いました。緑の輪郭から計算した床の候補は ${fmt(review.area, 2)}㎡です。${review.previous ? '採用すると登録済みの部屋の数量を更新します。' : ''}`,
+      accept: true, acceptLabel: '照合した輪郭を使う', existingLabel: '表示中の輪郭を使う' });
+  };
+  const useReviewedFloor = (d, review) => {
+    const otherFace = review.activeFace === review.original ? review.alternative : review.original;
+    const faceReview = `${review.original.i}/${review.alternative.i}`;
+    const revised = face => ({ ...face, poly: review.points, area: review.area, peri: review.perim,
+      name: review.room.t, cx: review.room.x, cy: review.room.y, recoveredOpen: review.openings, faceReview });
+    d.plan = { ...d.plan, faces: d.plan.faces.map(face => face === review.activeFace ? revised(face) : face) };
+    review.otherVariant.faces = review.otherVariant.faces.map(face => face === otherFace ? revised(face) : face);
+    selGeoKey = '';
+    return d.plan;
+  };
   const makeRooms = async each => {
-    const drawing = p.drawing, plan = drawing.plan;
+    if (floorReviewActive) return;
+    const drawing = p.drawing;
+    let plan = drawing.plan;
     const bounds = sheetMarks(p.drawing);
     const ids = [...sel].filter(i => !blockedFace(i, bounds));
     if (!ids.length) { toast('拾い対象の区画が選ばれていません。「区画を探し直す」か「測る」で壁の内側を指定してください'); return; }
@@ -1081,6 +1128,27 @@ function stepRooms(ctx) {
       const title = crossesWall ? '外壁をまたぐ可能性のある区画を登録しますか？' : '図の境界に近い区画を登録しますか？';
       const ok = await ask(title, '表示中の輪郭が実際の工事範囲に沿っている場合に登録してください。外側が含まれている場合は「区画を探し直す」か「測る」を使ってください。', { ok: '確認して登録' });
       if (!ok || p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
+    }
+    const floorReview = floorReviewOf(drawing, ids);
+    if (floorReview) {
+      let accepted;
+      floorReviewActive = true;
+      try { accepted = await showFloorReview(drawing, floorReview); }
+      catch (error) { toast(`床の輪郭を比較できませんでした。${error.message}`, { bad: true }); return; }
+      finally { floorReviewActive = false; }
+      if (!accepted || p.drawing !== drawing || drawing.plan !== plan || !body.isConnected || !sel.has(ids[0])) return;
+      if (accepted === true) {
+        if (floorReview.previous && !p.rooms.includes(floorReview.previous)) return;
+        plan = useReviewedFloor(drawing, floorReview);
+        resetUndo(p);
+        if (floorReview.previous) {
+          const room = floorReview.previous;
+          regeo(room); syncDemoLines(p); syncWaste(p);
+          sel.clear(); touch(p); draw();
+          toast(`「${room.name}」の床を ${fmt(room.area, 2)}㎡ に更新しました`);
+          return;
+        }
+      }
     }
     const registering = new Set(ids);
     /* 選んだ区画が別の部屋に入っていたら、その部屋から外す */
@@ -1569,10 +1637,18 @@ function stepRooms(ctx) {
       const d = p.drawing, fxs = d.fixtures || [], on = e.target.checked;
       /* 探し直した区画がある図面は、区画ごと入れ替える（今までの区画は v1 に取っておく）。区画が変わるので、この図面から作った部屋のつながりは外す */
       const swap = on ? !!(d.v2 && !d.v1) : !!d.v1;
-      if (swap && p.rooms.some(r => r.src === 'plan') && !confirm('区画が入れ替わるので、この図面から作った部屋は残りますが、図面とのつながりは外れます。切り替えますか？')) { e.target.checked = !on; return; }
+      const target = swap ? (on ? d.v2 : d.v1) : null;
+      const reviewed = new Map((target?.faces || []).filter(face => face.faceReview).map(face => [face.faceReview, face.i]));
+      const equivalent = new Map(d.plan.faces.filter(face => reviewed.has(face.faceReview)).map(face => [face.i, reviewed.get(face.faceReview)]));
+      const mapped = room => room.faces?.length && room.faces.every(id => equivalent.has(id));
+      if (swap && p.rooms.some(r => r.src === 'plan' && !mapped(r)) && !confirm('区画が入れ替わる部屋は残りますが、図面とのつながりは外れます。切り替えますか？')) { e.target.checked = !on; return; }
       if (!on) fxs.forEach(x => { if (x.r2) { if (x.t === 'other') x.t = x.r2; delete x.r2; } });
       if (swap) {
-        p.rooms.forEach(r => { if (r.src === 'plan') { r.src = 'plan-old'; delete r.faces; } }); sel.clear();
+        for (const room of p.rooms.filter(r => r.src === 'plan')) {
+          if (mapped(room)) room.faces = room.faces.map(id => equivalent.get(id));
+          else { room.src = 'plan-old'; delete room.faces; }
+        }
+        sel.clear();
         /* 手で囲んで足した区画（hand）は、どちらの読み取りにも持って行く（切り替えで黙って消えないように） */
         const hands = d.plan.faces.filter(f => f.hand), withHand = F => F.filter(f => !f.hand).concat(hands);
         if (on) { d.v1 = { faces: d.plan.faces.filter(f => !f.hand), open: d.open, analysis: d.analysis }; d.plan = { ...d.plan, faces: withHand(d.v2.faces) }; d.open = d.v2.open; d.analysis = d.v2.analysis; }

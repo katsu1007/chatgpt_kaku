@@ -37,7 +37,11 @@ const CAD = (function () {
     var items=[];G.lines.forEach(function(L){items.push({c:'CDataSen',L:L})});G.texts.forEach(function(T){items.push({c:'CDataMoji',T:T})});
     if(items.length<0xFFFF)o.w(items.length);else{o.w(0xFFFF);o.d(items.length)}
     var cls={},idx=1;
-    items.forEach(function(it){if(cls[it.c]==null){o.w(0xFFFF).w(700).w(it.c.length).raw(Array.from(it.c).map(function(c){return c.charCodeAt(0)}));cls[it.c]=idx++}else o.w(0x8000|cls[it.c]);idx++;
+    items.forEach(function(it){if(cls[it.c]==null){o.w(0xFFFF).w(700).w(it.c.length).raw(Array.from(it.c).map(function(c){return c.charCodeAt(0)}));cls[it.c]=idx++}
+      // MFC uses a 32-bit class reference when the class index no longer fits in the short tag.
+      else if(cls[it.c]>=0x7FFF)o.w(0x7FFF).d(0x80000000|cls[it.c]);
+      else o.w(0x8000|cls[it.c]);
+      idx++;
       if(it.c==='CDataSen'){var L=it.L;o.d(0).b(1).w(L[4]===0?2:L[4]===1?3:1).w(0).w(L[4]||0).w(0).w(0);o.f(L[0]*k).f(L[1]*k).f(L[2]*k).f(L[3]*k)}
       else{var T=it.T,h=T.h,w=tw(T.s,h),r=(T.deg||0)*Math.PI/180,cx=T.x*k,cy=T.y*k,ux=Math.cos(r),uy=Math.sin(r),x1=cx-ux*w/2+uy*h/2,y1=cy-uy*w/2-ux*h/2;
         o.d(0).b(1).w(T.layer===2?2:5).w(0).w(T.layer||0).w(0).w(0);o.f(x1).f(y1).f(x1+ux*w).f(y1+uy*w).d(0).f(h).f(h).f(0).f(T.deg||0).s('ＭＳ ゴシック').s(T.s)}});

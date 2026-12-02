@@ -2,6 +2,7 @@ import { buildPlanarGraph } from '../original/planar-geometry.js';
 import { dimensionBands } from './reader2/index.js';
 import { pip } from './lighting.js';
 import { joinTexts } from './reader2/text.js';
+import { faceInteriorPoint } from './drawing.js';
 
 function inside(x, y, points) {
   let hit = false;
@@ -341,6 +342,124 @@ function targetDoorRuns(open, outline) {
     doors.push(run);
   }
   return doors;
+}
+
+function hasStairTreads(patch, segments) {
+  for (const vertical of [false, true]) {
+    const rows = new Map();
+    for (const segment of segments) {
+      const [x, y, a, b] = vertical ? [segment[1], segment[0], segment[3], segment[2]] : segment;
+      const width = Math.abs(a - x), at = (y + b) / 2;
+      if (width < 0.7 || width > 2.4 || Math.abs(y - b) > 0.015) continue;
+      const point = vertical ? [at, (x + a) / 2] : [(x + a) / 2, at];
+      if (!pip(...point, patch)) continue;
+      const key = [Math.min(x, a), Math.max(x, a)].map(value => Math.round(value / 0.04)).join(',');
+      if (!rows.has(key)) rows.set(key, new Set());
+      rows.get(key).add(at);
+    }
+    for (const values of rows.values()) {
+      const positions = [...values].sort((a, b) => a - b);
+      // The front and back line of each nosing can appear as a 30mm pair.
+      const distinct = positions.filter((position, i) => !i || position - positions[i - 1] >= 0.07);
+      let count = 1, pitch = 0;
+      for (let i = 1; i < distinct.length; i++) {
+        const gap = distinct[i] - distinct[i - 1];
+        if (gap < 0.175 || gap > 0.35) { count = 1; pitch = 0; continue; }
+        count = count > 1 && Math.abs(gap - pitch) <= 0.025 ? count + 1 : 2;
+        pitch = gap;
+        if (count >= 5) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function combinedOutline(graph, cells) {
+  const boundary = new Set();
+  for (const cell of cells) for (const id of cell.edgeIds) {
+    if (boundary.has(id)) boundary.delete(id);
+    else boundary.add(id);
+  }
+  const adjacent = new Map();
+  for (const { id, a, b } of graph.edges) if (boundary.has(id)) {
+    for (const [from, to] of [[a, b], [b, a]]) {
+      if (!adjacent.has(from)) adjacent.set(from, []);
+      adjacent.get(from).push(to);
+    }
+  }
+  if (!adjacent.size || [...adjacent.values()].some(links => links.length !== 2)) return null;
+  const start = adjacent.keys().next().value;
+  const points = [];
+  let current = start, previous = -1;
+  do {
+    const { x, y } = graph.nodes[current];
+    points.push([x, y]);
+    const next = adjacent.get(current).find(id => id !== previous);
+    previous = current;
+    current = next;
+  } while (current !== start && points.length < boundary.size);
+  return current === start && points.length === boundary.size ? points : null;
+}
+
+export function compareFloorReadings(selected, standard, alternate, segments, texts, scope) {
+  if (!scope || !selected?.poly?.length || selected.hand || selected.recoveredOpen || !texts?.length) return null;
+  const labels = joinTexts(texts).texts.map(text => ({ ...text, t: text.t.normalize('NFKC').trim() }));
+  const room = labels.filter(({ t }) => /^(?:受付(?:室|スペース)?|待合(?:室|スペース)?|ロビー|事務(?:所|室|スペース))$/.test(t))
+    .filter(text => insideFace(selected, text));
+  if (room.length !== 1) return null;
+  const candidates = variant => variant.faces.filter(face => !face.hand && !face.recoveredOpen && face.poly?.length >= 3 &&
+    face.area >= 12 && face.area <= 160 && withinSheet(faceBounds(face.poly), scope) && insideFace(face, room[0]) &&
+    variant.analysis?.marks?.[face.i]?.s !== 'out');
+  const originals = candidates(standard), alternatives = candidates(alternate);
+  if (originals.length !== 1 || alternatives.length !== 1) return null;
+  const [original] = originals, [alternative] = alternatives;
+  if ((original !== selected && alternative !== selected) || alternative.area - original.area < 2 || alternative.area > original.area * 1.35) return null;
+
+  const rings = [original.poly, alternative.poly];
+  const graph = buildPlanarGraph(rings.flatMap(polygon => polygon.map(([x1, y1], i) => {
+    const [x2, y2] = polygon[(i + 1) % polygon.length];
+    return { x1, y1, x2, y2 };
+  })), { snapTolerance: 0.001 });
+  const furnitureText = labels.filter(({ t }) => /受付カウンター|パンフレットスタンド|書棚|椅子|イス|デスク|収納棚|キャビネット/.test(t));
+  const structuralText = labels.filter(({ t }) => /^(?:PS|EPS|DS|EV|階段(?:室)?|トイレ|機械室|倉庫)$/i.test(t));
+  const kept = [], furniture = [], stairs = [], other = [];
+  let shared = 0;
+  for (const cell of graph.faces) {
+    const poly = cell.points.map(({ x, y }) => [x, y]);
+    const point = faceInteriorPoint(poly);
+    const inStandard = pip(...point, original.poly), inAlternate = pip(...point, alternative.poly);
+    if (inStandard) {
+      kept.push(cell);
+      if (inAlternate) shared += cell.area;
+      continue;
+    }
+    if (!inAlternate || cell.area < 0.15) continue;
+    if (hasStairTreads(poly, segments)) { stairs.push({ poly, area: cell.area }); continue; }
+    const near = ({ x, y }) => pip(x, y, poly) || nearOutline([x, y], poly, 0.18);
+    if (cell.area <= 5 && furnitureText.some(near) && !structuralText.some(near)) {
+      kept.push(cell); furniture.push({ poly, area: cell.area });
+    } else other.push({ poly, area: cell.area });
+  }
+  if (shared < Math.abs(signedArea(original.poly)) * 0.9 || !stairs.length || !furniture.length) return null;
+  const points = combinedOutline(graph, kept);
+  if (!points || perimeterSupport(points, segments, faceBounds(points)) < 0.85) return null;
+  // Reject changes that would absorb another separately detected room in either reading.
+  for (const [variant, source] of [[standard, original], [alternate, alternative]]) {
+    for (const face of variant.faces) {
+      if (face === source || !face.poly?.length || face.area >= source.area || face.area < 0.3) continue;
+      const box = faceBounds(face.poly);
+      if (!withinSheet(box, scope)) continue;
+      const [x, y] = faceInteriorPoint(face.poly);
+      if (pip(x, y, points) && !pip(x, y, source.poly)) return null;
+    }
+  }
+  const area = Math.abs(signedArea(points));
+  const perim = points.reduce((sum, [x, y], i) => {
+    const [a, b] = points[(i + 1) % points.length];
+    return sum + Math.hypot(x - a, y - b);
+  }, 0);
+  return { original, alternative, room: room[0], points, area, perim, furniture, stairs, other,
+    openings: targetDoorRuns({ 0: alternate.open?.[alternative.i] || [] }, points) };
 }
 
 function officeLabels(texts) {

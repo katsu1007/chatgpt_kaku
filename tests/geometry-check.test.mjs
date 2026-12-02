@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addRoomOutlines, checkDxfLines, graphRoomAt, linesInSheet, repairOfficeFaces, straightenDoorThresholds, withoutContainedFurniture } from '../js/geometry-check.js';
-import { dxf } from '../js/cad.js';
+import { readFileSync } from 'node:fs';
+import { addRoomOutlines, checkDxfLines, compareFloorReadings, graphRoomAt, linesInSheet, repairOfficeFaces, straightenDoorThresholds, withoutContainedFurniture } from '../js/geometry-check.js';
+import { dxf, jww } from '../js/cad.js';
 import { faceInteriorPoint } from '../js/drawing.js';
 import { pip } from '../js/lighting.js';
 
@@ -133,6 +134,44 @@ test('office recovery from a blank spot asks for review of a shaft at the bounda
   assert.equal(recover(labels, [4, 3], new Set([2])), plan);
   assert.equal(recover([...labels, { t: '倉庫', x: 5, y: 2 }], [4, 3]), plan);
   assert.equal(recover(labels, [4, 5.5]), plan);
+});
+
+test('both floor readings recover the same furniture footprint while leaving stair treads separate', () => {
+  const original = { i: 12, area: 45, poly: [[0,0],[2,0],[2,1],[5,1],[5,0],[9,0],[9,3],[7,3],[7,6],[0,6]] };
+  const alternative = { i: 6, area: 54, poly: [[0,0],[9,0],[9,6],[0,6]] };
+  const outline = [original, alternative].flatMap(({ poly }) => poly.map((p, i) => [...p, ...poly[(i + 1) % poly.length]]));
+  const treads = Array.from({ length: 7 }, (_, i) => [7, 3.25 + i * 0.27, 9, 3.25 + i * 0.27]);
+  const labels = [{ t: '受付スペース', x: 4, y: 3 }, { t: 'パンフレットスタンド', x: 3, y: 0.3 }];
+  const compare = (chosen, segs = [...outline, ...treads], text = labels, extra = []) =>
+    compareFloorReadings(chosen, { faces: [original, ...extra] }, { faces: [alternative] }, segs, text, [-1,-1,10,7]);
+  for (const face of [original, alternative]) {
+    const r = compare(face);
+    assert.equal(r.area, 48);
+    assert.equal(r.perim, 30);
+    assert.equal(r.stairs[0].area, 6);
+    assert.equal(r.furniture[0].area, 3);
+    assert.equal(pip(8, 4, r.points), false);
+    assert.equal(pip(4, 0.5, r.points), true);
+  }
+  assert.equal(compare(original, outline), null);
+  assert.equal(compare(original, undefined, [...labels, { t: 'PS', x: 3, y: 0.5 }]), null);
+  const separate = { i: 30, area: 1, poly: [[3,0],[4,0],[4,1],[3,1]] };
+  assert.equal(compare(original, undefined, labels, [separate]), null);
+});
+
+test('large JWW exports retain the later class references and the room boundary layer', () => {
+  const engine = readFileSync(new URL('../js/kaku-engine.html', import.meta.url), 'utf8');
+  const source = engine.slice(engine.indexOf('function jwwRead(buf)'), engine.indexOf('function jwwGeom(buf)'));
+  const read = new Function(`${source}; return jwwRead;`)();
+  for (const count of [32765, 65534]) {
+    const lines = Array.from({ length: count }, (_, i) => [0, i * 0.001, 2, i * 0.001, i ? 0 : 3]);
+    const texts = ['受付スペース', '44.24㎡'].map((s, i) => ({ s, x: 0, y: i, h: 3, layer: 2 }));
+    const file = read(jww({ lines, texts }, 50).buffer);
+    assert.equal(file.items.length, count + texts.length);
+    assert.equal(file.lay[0][file.items[0].lay], '区画輪郭');
+    assert.equal(file.items[0].x2 * file.scale[0] / 1000, 2);
+    assert.deepEqual(file.items.slice(-texts.length).map(t => [t.t, t.s]), texts.map(t => ['moji', t.s]));
+  }
 });
 
 test('the label anchor of a concave zone falls inside the selectable polygon', () => {

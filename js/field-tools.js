@@ -262,17 +262,18 @@ export function openSheetCompare(sheets, segments, filterLines) {
 }
 
 export function showTakeoffTrace({ x, y, layers, joins = [], existing, candidate, summary, accept,
-  acceptLabel = '候補を追加', title = '拾い直しの根拠', layerLabels = ['読めた線', '対象図の線', '区画エンジンに渡した線'] }) {
+  acceptLabel = '候補を追加', existingLabel, patches = [], legend,
+  title = '拾い直しの根拠', layerLabels = ['読めた線', '対象図の線', '区画エンジンに渡した線'] }) {
   const labels = layerLabels;
   let stage = labels.length - 1;
   return new Promise(resolve => {
     const m = modal({
       title, wide: true,
-      body: `<p class="small">${esc(summary)}</p><div class="seg" aria-label="表示する線">
+      body: `<p class="small">${esc(summary)}</p>${labels.length > 1 ? `<div class="seg" aria-label="表示する線">
         ${labels.map((label, i) => `<button type="button" data-trace-stage="${i}">${label}</button>`).join('')}
-        </div><canvas class="pdf-sheet" width="640" height="460" data-trace-map aria-label="拾い直しの根拠図"></canvas>
-        <p class="small muted">青：元の区画　緑：候補の輪郭${joins.length ? '　橙：補った継ぎ目・敷居' : ''}　十字：タップした位置</p>`,
-      foot: `<button class="btn" data-close>閉じる</button>${accept ? `<button class="btn primary" data-trace-accept>${esc(acceptLabel)}</button>` : ''}`,
+        </div>` : ''}<canvas class="pdf-sheet" width="640" height="460" data-trace-map aria-label="拾い直しの根拠図"></canvas>
+        <p class="small muted">${esc(legend || `青：元の区画　緑：候補の輪郭${joins.length ? '　橙：補った継ぎ目・敷居' : ''}　十字：タップした位置`)}</p>`,
+      foot: `<button class="btn" data-close>閉じる</button>${existingLabel ? `<button class="btn" data-trace-existing>${esc(existingLabel)}</button>` : ''}${accept ? `<button class="btn primary" data-trace-accept>${esc(acceptLabel)}</button>` : ''}`,
       onClose: () => resolve(false)
     });
     const canvas = m.el.querySelector('[data-trace-map]'), ctx = canvas.getContext('2d');
@@ -281,15 +282,18 @@ export function showTakeoffTrace({ x, y, layers, joins = [], existing, candidate
       ? Math.max(2, ...candidate.map(([a,b]) => Math.max(Math.abs(a-x),Math.abs(b-y)))) * 1.15
       : 5;
     const k = 210 / radius, toX = v => 320+(v-x)*k, toY = v => 230-(v-y)*k;
-    const outline = (points, color) => {
+    const outline = (points, color, fill = false) => {
       if (!points?.length) return;
       ctx.beginPath();
       points.forEach(([a,b],i) => i ? ctx.lineTo(toX(a),toY(b)) : ctx.moveTo(toX(a),toY(b)));
-      ctx.closePath(); ctx.lineWidth = 3; ctx.strokeStyle = color; ctx.stroke();
+      ctx.closePath();
+      if (fill) { ctx.fillStyle = color; ctx.fill(); }
+      else { ctx.lineWidth = 3; ctx.strokeStyle = color; ctx.stroke(); }
     };
     const draw = () => {
       buttons.forEach((button, i) => { button.classList.toggle('on', stage === i); button.setAttribute('aria-pressed', String(stage === i)); });
       ctx.clearRect(0,0,640,460);
+      patches.forEach(({ poly, color }) => outline(poly, color, true));
       ctx.beginPath();
       for (const [a,b,c,d] of layers[stage]) {
         if (Math.max(a,c)<x-radius*1.55 || Math.min(a,c)>x+radius*1.55 ||
@@ -315,6 +319,8 @@ export function showTakeoffTrace({ x, y, layers, joins = [], existing, candidate
     buttons.forEach((button, i) => { button.onclick = () => { stage = i; draw(); }; });
     const add = m.el.querySelector('[data-trace-accept]');
     if (add) add.onclick = () => { resolve(true); m.close(); };
+    const keep = m.el.querySelector('[data-trace-existing]');
+    if (keep) keep.onclick = () => { resolve('existing'); m.close(); };
     draw();
   });
 }

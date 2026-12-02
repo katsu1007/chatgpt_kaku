@@ -1321,7 +1321,10 @@ function jwwRead(buf){
   const list=()=>{let n=W();if(n===0xFFFF)n=D();const a=[];for(let i=0;i<n;i++)a.push(obj());return a};
   let items=null,lists=[];
   let listErr=false;
-  for(const back of [2,6]){p=start-6-back;load.length=1;try{items=list();try{lists=list()}catch(_){lists=[];listErr=true}break}catch(e){items=null}}
+  /* 長いリストは 0xFFFF と32bitの個数が先にある。短いリストの位置を先に試すと、個数の上位16bitを個数と誤認する。 */
+  const longCount=start>=12&&d.getUint16(start-12,true)===0xFFFF?d.getUint32(start-10,true):0;
+  const countSizes=longCount>=0xFFFF&&longCount<=(u8.length-start)/2+1?[6,2]:[2];
+  for(const back of countSizes){p=start-6-back;load.length=1;try{items=list();if(!items.length||!items[0])throw new Error('jwwの図形数が一致しません');try{lists=list()}catch(_){lists=[];listErr=true}break}catch(e){items=null}}
   if(!items)throw new Error("jwwの図形を読めませんでした");
   return {ver,items,lists,scale,lay,glayName,gst,lst,listErr};
 }
