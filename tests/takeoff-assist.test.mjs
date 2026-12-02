@@ -119,3 +119,40 @@ test('horizontal dimensions match their length even if a different number is nea
   assert.equal(dimensionFaceMarks([face], texts, [], [], segments)[9].type, 'dimension-line');
   assert.equal(dimensionFaceMarks([face], texts, [], [{ c: [0.8, 0.2] }], segments)[9], undefined);
 });
+
+test('verified outer dimensions locate the exterior under rotation and reflection', () => {
+  const rect = (i, x, y, a, b) => ({ i, area: (a - x) * (b - y), poly: [[x,y], [a,y], [a,b], [x,b]] });
+  const belowAxis = rect(1, 2, -1.5, 4, -0.5);
+  const nearWall = rect(2, 4, 0.65, 6, 1.2);
+  const withinWall = rect(3, 0, 1.52, 12, 4.5);
+  const crossesWall = { ...rect(4, 7, 0.7, 8.8, 2.6), name: '作業室' };
+  const above = rect(5, 2, 4.6, 5, 5.8);
+  const floorFaces = [belowAxis, nearWall, withinWall, crossesWall, above];
+  const chain = Array.from({ length: 4 }, (_, i) => [3*i, 0, 3*i+3, 0]);
+  const ticks = Array.from({ length: 5 }, (_, i) => [3*i, 0, 3*i, 0.4]);
+  const lines = [...chain, ...ticks, [0,1.3,12,1.3], [0,1.52,12,1.52]];
+  const labels = chain.map(([a,,b]) => ({ t: '3,000', x: (a + b) / 2, y: -0.12 }));
+  const turns = [
+    ['下', (x,y) => [x,y]], ['右', (x,y) => [-y,x]], ['上', (x,y) => [-x,-y]],
+    ['左', (x,y) => [y,-x]], ['上', (x,y) => [x,-y]], ['下', (x,y) => [-x,y]],
+  ];
+  for (const [side, turn] of turns) {
+    const Fs = floorFaces.map(face => ({ ...face, poly: face.poly.map(p => turn(...p)) }));
+    const Ts = labels.map(({ t, x, y }) => { const p = turn(x,y); return { t, x: p[0], y: p[1] }; });
+    const Ss = lines.map(([x,y,a,b]) => [...turn(x,y), ...turn(a,b)]);
+    const marks = dimensionFaceMarks(Fs, Ts, [], [], Ss);
+    assert.deepEqual(Object.keys(marks), ['1', '2', '4'], side);
+    assert.deepEqual([marks[1].s, marks[1].side, marks[2].s, marks[2].side, marks[4].s, marks[4].side],
+      ['out', side, 'out', side, 'hold', side]);
+  }
+  assert.deepEqual(dimensionFaceMarks(floorFaces, [], [], [], lines), {});
+  assert.deepEqual(dimensionFaceMarks(floorFaces, labels, [], [], lines.slice(0, -1)), {});
+  const protectedMarks = dimensionFaceMarks(floorFaces, [...labels, { t: 'PS', x: 3, y: -1 }],
+    [{ t: 'sink', b: [4.8, 0.7, 5.3, 1.1] }], [], lines);
+  assert.deepEqual(Object.keys(protectedMarks), ['4']);
+  const sheets = [{ box: [-1,-3,13,6] }, { box: [-1,0,13,6] }];
+  assert.deepEqual(dimensionFaceMarks(floorFaces, labels, [], [], lines, sheets), {});
+  const part = { box: [1,-2,4.5,-0.2] };
+  assert.deepEqual(Object.keys(dimensionFaceMarks(floorFaces, labels, [], [], lines, [sheets[0], part])), ['2', '4']);
+  assert.deepEqual(dimensionFaceMarks(floorFaces, labels, [], [], lines, [{ ...sheets[0], kind: 'table' }]), {});
+});

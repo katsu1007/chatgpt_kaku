@@ -1,5 +1,6 @@
 import { pip as pointInFace } from './lighting.js';
 import { dimensionBands } from './reader2/index.js';
+import { classify } from './reader2/text.js';
 const axisTolerance = 0.025;
 const searchDistance = 15;
 
@@ -103,13 +104,7 @@ export function multiSheetFaceMarks(faces, sheets) {
   const marks = {};
   for (const face of faces) {
     if (!face.poly || face.poly.length < 3) continue;
-    const bounds = [Infinity, Infinity, -Infinity, -Infinity];
-    for (const [x, y] of face.poly) {
-      bounds[0] = Math.min(bounds[0], x);
-      bounds[1] = Math.min(bounds[1], y);
-      bounds[2] = Math.max(bounds[2], x);
-      bounds[3] = Math.max(bounds[3], y);
-    }
+    const bounds = polygonBounds(face.poly);
     if (!bounds.every(Number.isFinite)) continue;
     const matches = plans.filter(sheet => containsBox(sheet.box, bounds, 0.15));
     const wholeSheets = plans.filter(sheet => containsBox(bounds, sheet.box, 0.15));
@@ -196,6 +191,16 @@ function exteriorDimensionBands(segments, vertical) {
   return bands;
 }
 
+const pointAcross = (vertical, along, across) => vertical ? [across, along] : [along, across];
+
+function pairedWallAt(walls, at, depth = null, reach = 0.035) {
+  const covers = (wall, margin) => wall.runs.some(([a, b]) => at >= a - margin && at <= b + margin);
+  return walls.find(outer => covers(outer, 0.035) && (depth === null || Math.abs(depth - outer.distance) <= 0.12) && walls.some(inner => {
+    const thickness = inner.distance - outer.distance;
+    return thickness >= 0.07 && thickness <= 0.39 && covers(inner, reach);
+  }));
+}
+
 function findExteriorDimensionBand(poly, bands, vertical, roomFaces, adjacent = null) {
   const points = vertical ? poly.map(([x, y]) => [y, x]) : poly;
   const along = points.map(([x]) => x);
@@ -212,21 +217,14 @@ function findExteriorDimensionBand(poly, bands, vertical, roomFaces, adjacent = 
     let confirmed = 0, beyondWall = 0, occupied = 0;
     for (let i = 0; i < count; i++) {
       const at = start + (end - start) * (i + 0.5) / count;
-      const covers = (wall, margin) => wall.runs.some(([a,b]) => at >= a - margin && at <= b + margin);
-      const nearby = walls.filter(wall => covers(wall, 0.035));
-      const paired = (outer, margin) => walls.some(inner => {
-        const thickness = inner.distance - outer.distance;
-        return thickness >= 0.07 && thickness <= 0.39 && covers(inner, margin);
-      });
       if ([0.6, 1.2, 2].some(distance => {
         const cross = axis - direction * distance;
-        const [x, y] = vertical ? [cross, at] : [at, cross];
+        const [x, y] = pointAcross(vertical, at, cross);
         return roomFaces.some(face => pointInFace(x, y, face.poly));
       })) occupied++;
-      let wall = nearby.find(outer => paired(outer, 0.035));
+      let wall = pairedWallAt(walls, at);
       // A corner or window can interrupt one of the two outlines for a short span.
-      if (!wall && minDepth <= 0.06) wall = nearby.find(outer =>
-        Math.abs(depth - outer.distance) <= 0.12 && paired(outer, 0.7));
+      if (!wall && minDepth <= 0.06) wall = pairedWallAt(walls, at, depth, 0.7);
       if (!wall) continue;
       if (depth <= wall.distance + 0.075) confirmed++;
       else beyondWall++;
@@ -235,6 +233,82 @@ function findExteriorDimensionBand(poly, bands, vertical, roomFaces, adjacent = 
       return { band, start, end, depth };
   }
   return null;
+}
+
+function polygonBounds(polygon) {
+  return polygon.reduce(([left, bottom, right, top], [x, y]) =>
+    [Math.min(left, x), Math.min(bottom, y), Math.max(right, x), Math.max(top, y)],
+  [Infinity, Infinity, -Infinity, -Infinity]);
+}
+
+// Swap the axes for vertical lines, then reflect the depth towards the building.
+// All four sides use the same measurements, without reflecting the drawing itself.
+function exteriorLimits(groups, dimensions, sheets, rooms) {
+  const limits = [];
+  for (const [vertical, bands] of groups) {
+    const lines = vertical ? dimensions.map(([x, y, a, b]) => [y, x, b, a]) : dimensions;
+    const alongAxis = vertical ? 1 : 0;
+    const acrossAxis = 1 - alongAxis;
+    for (const { axis, direction, lo, hi, walls } of bands) {
+      const spanBox = polygonBounds([pointAcross(vertical, lo, axis), pointAcross(vertical, hi, axis)]);
+      const scopes = sheets.filter(sheet => containsBox(sheet.box, spanBox, 0.03));
+      if ((sheets.length && scopes.length !== 1) || scopes[0]?.kind === 'table') continue;
+      const scope = scopes[0]?.box;
+      const spans = new Map();
+      for (const [x, y, a, b] of lines) {
+        if (Math.abs(y - axis) > 0.025 || Math.abs(b - axis) > 0.025) continue;
+        const start = Math.max(lo, Math.min(x, a)), end = Math.min(hi, Math.max(x, a));
+        if (end - start > 0.16) spans.set(`${start},${end}`, [start, end]);
+      }
+      if (spans.size < 2) continue;
+      const covered = [...spans.values()];
+      const step = (hi - lo) / Math.ceil((hi - lo) / 0.24);
+      const samples = [];
+      for (let at = lo + step / 2; at < hi; at += step) {
+        const dimension = covered.some(([a, b]) => at >= a - 0.08 && at <= b + 0.08);
+        const wall = dimension ? pairedWallAt(walls, at) : null;
+        const room = wall && [0.55, 1.25, 2.2].some(inset => {
+          const cross = axis + direction * (wall.distance + inset);
+          const point = pointAcross(vertical, at, cross);
+          return (!scope || containsBox(scope, [...point, ...point])) && rooms.some(face => pointInFace(...point, face.poly));
+        });
+        samples.push({ at, depth: wall?.distance, room });
+      }
+      const sorted = samples.filter(sample => sample.depth !== undefined).map(sample => sample.depth).sort((a, b) => a - b);
+      const median = sorted[Math.floor(sorted.length / 2)];
+      const supported = samples.filter(sample => Math.abs(sample.depth - median) <= 0.24);
+      if (supported.length / samples.length < 0.68 ||
+          supported.filter(sample => sample.room).length / samples.length < 0.48) continue;
+      limits.push({ scope, axis, direction, lo, hi, step, supported, alongAxis, acrossAxis,
+        side: vertical ? (direction > 0 ? '左' : '右') : (direction > 0 ? '下' : '上') });
+    }
+  }
+  return limits;
+}
+
+function exteriorBoundaryMark(limits, scope, face, bounds, evidence, hasDetail) {
+  let review;
+  for (const { scope: limitScope, axis, direction, lo, hi, step, supported, alongAxis, acrossAxis, side } of limits) {
+    if (scope !== limitScope) continue;
+    const start = bounds[alongAxis], end = bounds[alongAxis + 2];
+    if (start < lo - 0.12 || end > hi + 0.12 || end - start < 0.45) continue;
+    const local = supported.filter(sample => sample.at >= start - step / 2 && sample.at <= end + step / 2);
+    if (local.length < 2 || local.length * step < (end - start) * 0.78) continue;
+    const depths = [bounds[acrossAxis], bounds[acrossAxis + 2]].map(value => (value - axis) * direction);
+    const near = Math.min(...depths), far = Math.max(...depths);
+    const wall = Math.min(...local.map(sample => sample.depth));
+    const lastWall = Math.max(...local.map(sample => sample.depth));
+    if (!evidence && face.area <= 50 && far <= wall + 0.055 &&
+        (near >= -3 || (hasDetail && near >= -8))) {
+      return { s: 'out', hide: true, type: 'dimension-line', side,
+        why: `${side}側の外寸線と外壁を照合し、外壁より外側の範囲を拾いから外しました` };
+    }
+    if (near < wall - 0.18 && far > lastWall + 0.18) {
+      review = { s: 'hold', type: 'dimension', side,
+        why: `${side}側の外寸線から確認した外壁をまたいでいます。工事範囲を確認してください` };
+    }
+  }
+  return review;
 }
 
 export function verifiedDimensionLines(segments, texts) {
@@ -246,7 +320,7 @@ export function verifiedDimensionLines(segments, texts) {
   ];
 }
 
-export function dimensionFaceMarks(faces, texts = [], fixtures = [], doors = [], segments = []) {
+export function dimensionFaceMarks(faces, texts = [], fixtures = [], doors = [], segments = [], sheets = []) {
   const horizontalExterior = exteriorDimensionBands(segments, false), verticalExterior = exteriorDimensionBands(segments, true);
   const dimensions = verifiedDimensionLines(segments, texts);
   const labels = texts.filter(label => Number.isFinite(label.x) && Number.isFinite(label.y))
@@ -256,6 +330,11 @@ export function dimensionFaceMarks(faces, texts = [], fixtures = [], doors = [],
   const fixtureCenter = fixtures.filter(fixture => fixture.b?.length === 4 && fixture.t !== 'other')
     .map(({ b }) => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]);
   const roomLabels = labels.filter(label => /[\p{L}]/u.test(label.t));
+  const structuralLabels = labels.filter(({ t }) => ['room', 'item', 'ch'].includes(classify(t)) ||
+    /^(?:P\.?S\.?|EPS|DS|EV|MB|バルコニー|テラス|ポーチ|屋上)$/i.test(t));
+  const detailLabels = labels.filter(label => classify(label.t) === 'model');
+  const scopes = sheets.filter(sheet => sheet.box?.length === 4 && sheet.box.every(Number.isFinite));
+  const limits = exteriorLimits([[false, horizontalExterior], [true, verticalExterior]], dimensions, scopes, roomFaces);
   const eligible = faces.filter(face => !face.hand && !face.recoveredOpen && !face.name &&
     face.poly?.length >= 3 && face.area > 0);
   const exteriorCandidates = eligible.filter(face => face.area <= 50 &&
@@ -295,6 +374,17 @@ export function dimensionFaceMarks(faces, texts = [], fixtures = [], doors = [],
     });
     if (dimension) marks[face.i] = { s: 'out', hide: true, type: 'dimension-line', why: '寸法値と両端の補助線が一致するため、拾いから外しました' };
     else if (short <= 0.65 && long >= short * 2.5 && !doors.some(door => door.c?.length >= 2 && near(door.c[0], door.c[1], 0.2))) marks[face.i] = { s: 'hold', type: 'dimension', why: '寸法の数字が近い細長い区画です。部屋か確認してください' };
+  }
+  if (limits.length) for (const face of faces) {
+    if (face.hand || face.recoveredOpen || !face.poly?.length || !(face.area > 0) || marks[face.i]?.s === 'out') continue;
+    const bounds = polygonBounds(face.poly);
+    const matching = scopes.filter(sheet => containsBox(sheet.box, bounds, 0.05));
+    if (scopes.length && matching.length !== 1) continue;
+    const includes = ({ x, y }) => pointInFace(x, y, face.poly);
+    const evidence = !!face.name || hasDoor(face) || structuralLabels.some(includes) ||
+      fixtureCenter.some(point => pointInFace(...point, face.poly));
+    const mark = exteriorBoundaryMark(limits, matching[0]?.box, face, bounds, evidence, detailLabels.some(includes));
+    if (mark) marks[face.i] = mark;
   }
   return marks;
 }

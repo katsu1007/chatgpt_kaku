@@ -712,10 +712,11 @@ function stepRooms(ctx) {
   let dimensionCache;
   const dimensionMarks = () => {
     const d = p.drawing;
-    const faces = d?.plan?.faces, texts = d?.src2?.texts;
+    const faces = d?.plan?.faces, texts = d?.src2?.texts, sheets = d?.analysis?.sheets;
     if (!faces || !texts) return {};
-    if (dimensionCache?.faces !== faces || dimensionCache?.texts !== texts || dimensionCache?.updatedAt !== p.updatedAt) {
-      dimensionCache = { faces, texts, updatedAt: p.updatedAt, marks: dimensionFaceMarks(faces, texts, d.fixtures || [], d.doors || [], d.plan.segs || []) };
+    if (dimensionCache?.faces !== faces || dimensionCache?.texts !== texts || dimensionCache?.sheets !== sheets || dimensionCache?.updatedAt !== p.updatedAt) {
+      dimensionCache = { faces, texts, sheets, updatedAt: p.updatedAt,
+        marks: dimensionFaceMarks(faces, texts, d.fixtures || [], d.doors || [], d.plan.segs || [], sheets) };
     }
     return dimensionCache.marks;
   };
@@ -1074,8 +1075,11 @@ function stepRooms(ctx) {
     const bounds = sheetMarks(p.drawing);
     const ids = [...sel].filter(i => !blockedFace(i, bounds));
     if (!ids.length) { toast('拾い対象の区画が選ばれていません。「区画を探し直す」か「測る」で壁の内側を指定してください'); return; }
-    if (ids.some(i => bounds[i]?.type === 'sheet-overlap')) {
-      const ok = await ask('図の境界に近い区画を登録しますか？', '表示中の輪郭が実際の壁に沿っている場合に登録してください。外側が含まれている場合は「区画を探し直す」か「測る」を使ってください。', { ok: '確認して登録' });
+    const dims = dimensionMarks();
+    const crossesWall = ids.some(i => dims[i]?.type === 'dimension' && dims[i].side);
+    if (crossesWall || ids.some(i => bounds[i]?.type === 'sheet-overlap')) {
+      const title = crossesWall ? '外壁をまたぐ可能性のある区画を登録しますか？' : '図の境界に近い区画を登録しますか？';
+      const ok = await ask(title, '表示中の輪郭が実際の工事範囲に沿っている場合に登録してください。外側が含まれている場合は「区画を探し直す」か「測る」を使ってください。', { ok: '確認して登録' });
       if (!ok || p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
     }
     const registering = new Set(ids);
@@ -1230,7 +1234,8 @@ function stepRooms(ctx) {
       let officeGap = null;
       const blockedPoint = (x, y) => {
         const hits = p.drawing.plan.faces.filter(face => (blockedDimension(face.i) || pickBounds[face.i]?.type === 'sheet') && pip(x, y, face.poly));
-        if (hits.some(face => blockedDimension(face.i))) return '寸法線の範囲を拾いから外しています';
+        const hit = hits.find(face => blockedDimension(face.i));
+        if (hit) return dimensionMarks()[hit.i].why;
         return hits.length ? pickBounds[hits[0].i]?.why : '';
       };
       view = planView(body.querySelector('#dwgView'), p.drawing.plan, {
