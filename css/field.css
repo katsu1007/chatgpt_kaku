@@ -245,6 +245,24 @@
 .field-home-empty b { margin-bottom: 12px; }
 .field-project-filter { margin-bottom: 14px; }
 .field-project-list { padding: 10px 14px; }
+#batchModeBtn[hidden], .field-batch-bar[hidden] { display: none; }
+.field-batch-bar { margin-bottom: 10px; padding: 9px 12px; }
+.field-batch-top { justify-content: space-between; margin-bottom: 6px; }
+.field-batch-all { display: inline-flex; gap: 8px; align-items: center; min-height: 42px; font-size: 13px; cursor: pointer; }
+.field-batch-bar input, .field-batch-list input { width: 19px; height: 19px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.field-batch-actions [role="status"] { flex: 1 0 112px; font-size: 13px; font-weight: 700; }
+.field-batch-actions .btn { gap: 6px; padding-inline: 10px; font-size: 13px; }
+table.list td.field-batch-check { width: 44px; text-align: center; }
+.field-batch-check input { vertical-align: middle; }
+table.field-batch-list tr[data-selected] td { background: var(--accent-soft); }
+
+@media (max-width: 900px) and (orientation: portrait), (max-width: 599px) {
+  table.list.field-batch-list tr { grid-template-columns: 25px minmax(0, 1fr) auto; }
+  table.list.field-batch-list tr[data-selected] { background: var(--accent-soft); border-radius: 7px; }
+  table.list.field-batch-list tr[data-selected] td { background: transparent; }
+  table.list td.field-batch-check { grid-row: span 2; align-self: center; width: auto; }
+  .field-batch-list .pname { overflow-wrap: anywhere; }
+}
 
 /* Project and drawing */
 .card, .roomc, .linec, .docbtn { border-radius: 14px; }

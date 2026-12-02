@@ -1,8 +1,9 @@
 /* ホームと案件一覧 */
-import { state, registerView, setTop, go, newProject, opts, render, touch, removeProject, restoreProject } from './app.js';
+import { state, registerView, setTop, go, newProject, opts, render, touch, removeProject, restoreProject, removeProjects, restoreProjects } from './app.js';
 import { duplicate } from './project.js';
 import { totals, check } from './calc.js';
-import { icon, esc, yen, pct, when, toast, modal, $ } from './ui.js';
+import { printEstimates } from './docs.js';
+import { icon, esc, yen, pct, when, toast, modal, ask, $ } from './ui.js';
 import { showIntro, showNotice } from './pages.js';
 
 export const STATUS = { draft: ['見積中', 'acc'], sent: ['提出済', 'info'], won: ['受注', 'ok'], lost: ['失注', ''] };
@@ -13,13 +14,14 @@ function summary(p) {
   return { t, errors: c.filter(x => x.level === 'error').length, warns: c.filter(x => x.level === 'warn').length };
 }
 
-function rowsHtml(list) {
+function rowsHtml(list, selected) {
   if (!list.length) return '';
   return list.map(p => {
     const s = summary(p);
     const [lab, cls] = STATUS[p.status] || STATUS.draft;
     const g = Math.max(0, Math.min(100, s.t.grossPct));
-    return `<tr class="click" data-open="${esc(p.id)}">
+    return `<tr class="click" data-open="${esc(p.id)}"${selected?.has(p.id) ? ' data-selected' : ''}>
+      ${selected ? `<td class="field-batch-check"><input type="checkbox" aria-label="${esc(p.name || '名前のない案件')}を選択" data-pick-project ${selected.has(p.id) ? 'checked' : ''}></td>` : ''}
       <td class="pname"><b>${esc(p.name || '名前のない案件')}</b><small>${esc(p.customer || 'お客様 未入力')}${p.address ? '・' + esc(p.address) : ''}</small></td>
       <td class="r money"><b>${yen(s.t.grand)}</b><small class="show-m small muted">${s.t.net > 0 ? '粗利 ' + pct(s.t.grossPct) : ''}</small></td>
       <td class="hide-m"><div class="row" style="gap:8px;flex-wrap:nowrap"><div class="bar" style="width:70px"><i style="width:${g}%;${s.t.grossPct < 15 ? 'background:var(--warn)' : ''}"></i></div><span class="small num">${s.t.net > 0 ? pct(s.t.grossPct) : '—'}</span></div></td>
@@ -28,9 +30,9 @@ function rowsHtml(list) {
     </tr>`;
   }).join('');
 }
-const table = list => `<div class="tablewrap"><table class="list cards">
-  <thead><tr><th>案件・お客様</th><th class="r">金額（税込）</th><th class="hide-m">粗利率</th><th>状態</th><th class="hide-m">更新</th></tr></thead>
-  <tbody>${rowsHtml(list)}</tbody></table></div>`;
+const table = (list, selected) => `<div class="tablewrap"><table class="list cards${selected ? ' field-batch-list' : ''}">
+  <thead><tr>${selected ? '<th>選択</th>' : ''}<th>案件・お客様</th><th class="r">金額（税込）</th><th class="hide-m">粗利率</th><th>状態</th><th class="hide-m">更新</th></tr></thead>
+  <tbody>${rowsHtml(list, selected)}</tbody></table></div>`;
 
 /* 案件の行：タップで開く。長押し（パソコンは右クリック）で 開く・複製・状態を変える・削除 */
 function bindOpen(el) {
@@ -138,22 +140,45 @@ registerView('home', async el => {
 registerView('projects', async el => {
   setTop('案件');
   const st = state.listFilter || (state.listFilter = { q: '', status: 'all', sort: 'new' });
+  const selected = new Set();
+  let selecting = false, busy = false, shown = [], ordered = [];
+  const updateSelection = () => {
+    const inView = shown.filter(p => selected.has(p.id)).length;
+    const hiddenCount = selected.size - inView;
+    $('#batchCount').textContent = `${selected.size} 件選択${hiddenCount ? `（うち非表示 ${hiddenCount} 件）` : ''}`;
+    const all = $('#batchAll');
+    all.disabled = busy || !shown.length;
+    all.checked = shown.length > 0 && inView === shown.length;
+    all.indeterminate = inView > 0 && inView < shown.length;
+    $('#batchPdf').disabled = $('#batchDelete').disabled = busy || !selected.size;
+    $('#batchDone').disabled = busy;
+    plist.querySelectorAll('[data-pick-project]').forEach(input => {
+      const row = input.closest('tr');
+      input.disabled = busy;
+      input.checked = selected.has(row.dataset.open);
+      row.toggleAttribute('data-selected', input.checked);
+    });
+  };
   const draw = () => {
     const q = st.q.trim().toLowerCase();
     const stOk = p => st.status === 'all' ? true
       : st.status === 'open' ? ['draft', 'sent'].includes(p.status || 'draft')
         : st.status === 'err' ? check(p, opts()).some(c => c.level === 'error')
           : (p.status || 'draft') === st.status;
-    let list = state.projects.filter(p => stOk(p) &&
+    ordered = [...state.projects];
+    if (st.sort === 'old') ordered.sort((a, b) => a.updatedAt - b.updatedAt);
+    if (st.sort === 'name') ordered.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ja'));
+    if (st.sort === 'amt') ordered.sort((a, b) => totals(b, opts()).grand - totals(a, opts()).grand);
+    if (st.sort === 'gross') ordered.sort((a, b) => { const ta = totals(a, opts()), tb = totals(b, opts()); return (ta.net > 0 ? ta.grossPct : 999) - (tb.net > 0 ? tb.grossPct : 999); });
+    shown = ordered.filter(p => stOk(p) &&
       (!q || [p.name, p.customer, p.address, p.number].join(' ').toLowerCase().includes(q)));
-    if (st.sort === 'old') list = [...list].sort((a, b) => a.updatedAt - b.updatedAt);
-    if (st.sort === 'name') list = [...list].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ja'));
-    if (st.sort === 'amt') list = [...list].sort((a, b) => totals(b, opts()).grand - totals(a, opts()).grand);
-    if (st.sort === 'gross') list = [...list].sort((a, b) => { const ta = totals(a, opts()), tb = totals(b, opts()); return (ta.net > 0 ? ta.grossPct : 999) - (tb.net > 0 ? tb.grossPct : 999); });
-    $('#plist').innerHTML = (st.status !== 'all' || st.sort !== 'new' ? `<div class="row small muted" style="padding:6px 10px">${{ open: '見積中・提出済の案件', err: '確認が必要な所がある案件', draft: '見積中の案件', sent: '提出済の案件', won: '受注の案件', lost: '失注の案件' }[st.status] || 'すべての案件'}${st.sort === 'gross' ? '（粗利率が低い順）' : ''}：${list.length} 件<span class="spacer"></span><button class="btn sm ghost" id="clr">条件を外す</button></div>` : '') +
-      (list.length ? table(list) : `<div class="empty"><b>${state.projects.length ? '当てはまる案件がありません' : 'まだ案件がありません'}</b></div>`);
-    const c = $('#clr'); if (c) c.onclick = () => { st.status = 'all'; st.sort = 'new'; render(); };
-    bindOpen($('#plist'));
+    plist.innerHTML = (st.status !== 'all' || st.sort !== 'new' ? `<div class="row small muted" style="padding:6px 10px">${{ open: '見積中・提出済の案件', err: '確認が必要な所がある案件', draft: '見積中の案件', sent: '提出済の案件', won: '受注の案件', lost: '失注の案件' }[st.status] || 'すべての案件'}${st.sort === 'gross' ? '（粗利率が低い順）' : ''}：${shown.length} 件<span class="spacer"></span><button class="btn sm ghost" id="clr">条件を外す</button></div>` : '') +
+      (shown.length ? table(shown, selecting ? selected : null) : `<div class="empty"><b>${state.projects.length ? '当てはまる案件がありません' : 'まだ案件がありません'}</b></div>`);
+    const c = $('#clr'); if (c) c.onclick = () => { st.status = 'all'; st.sort = 'new'; $('#fs').value = 'all'; $('#so').value = 'new'; draw(); };
+    $('#batchModeBtn').hidden = selecting || !state.projects.length;
+    $('#batchBar').hidden = !selecting;
+    if (selecting) updateSelection();
+    else bindOpen(plist);
   };
   el.innerHTML = `
     <div class="row field-project-filter">
@@ -161,11 +186,78 @@ registerView('projects', async el => {
       <select class="in" id="fs" aria-label="案件の状態" style="width:auto"><option value="all">すべての状態</option><option value="open" ${st.status === 'open' ? 'selected' : ''}>見積中・提出済</option>${Object.entries(STATUS).map(([k, [l]]) => `<option value="${k}" ${st.status === k ? 'selected' : ''}>${l}</option>`).join('')}<option value="err" ${st.status === 'err' ? 'selected' : ''}>確認が必要な案件</option></select>
       <select class="in" id="so" aria-label="案件の並び順" style="width:auto"><option value="new">更新が新しい順</option><option value="old" ${st.sort === 'old' ? 'selected' : ''}>更新が古い順</option><option value="name" ${st.sort === 'name' ? 'selected' : ''}>案件名の順</option><option value="amt" ${st.sort === 'amt' ? 'selected' : ''}>金額が高い順</option><option value="gross" ${st.sort === 'gross' ? 'selected' : ''}>粗利率が低い順</option></select>
       <button class="btn primary" id="newBtn">${icon('plus')}新しい見積もり</button>
+      <button class="btn" id="batchModeBtn">${icon('checkc')}案件を選択</button>
+    </div>
+    <div class="card field-batch-bar" id="batchBar" role="group" aria-label="選んだ案件の操作" hidden>
+      <div class="row field-batch-top">
+        <label class="field-batch-all"><input type="checkbox" id="batchAll">表示中をすべて選択</label>
+        <button class="btn sm ghost" id="batchDone">選択を終了</button>
+      </div>
+      <div class="row field-batch-actions">
+        <span role="status" id="batchCount"></span>
+        <button class="btn primary" id="batchPdf">${icon('print')}まとめてPDF</button>
+        <button class="btn danger" id="batchDelete">${icon('trash')}一括削除</button>
+      </div>
     </div>
     <div class="card field-project-list" id="plist"></div>`;
+  const plist = $('#plist');
+  const finishSelection = () => {
+    selecting = false;
+    selected.clear();
+    draw();
+    (state.projects.length ? $('#batchModeBtn') : $('#newBtn')).focus();
+  };
+  const toggleProject = input => {
+    const id = input.closest('tr').dataset.open;
+    if (input.checked) selected.add(id);
+    else selected.delete(id);
+    updateSelection();
+  };
   $('#q').oninput = e => { st.q = e.target.value; draw(); };
   $('#fs').onchange = e => { st.status = e.target.value; draw(); };
   $('#so').onchange = e => { st.sort = e.target.value; draw(); };
   $('#newBtn').onclick = create;
+  $('#batchModeBtn').onclick = () => { selecting = true; draw(); $('#batchDone').focus(); };
+  $('#batchDone').onclick = finishSelection;
+  $('#batchAll').onchange = e => {
+    for (const p of shown) {
+      if (e.target.checked) selected.add(p.id);
+      else selected.delete(p.id);
+    }
+    updateSelection();
+  };
+  plist.onchange = e => { if (e.target.matches('[data-pick-project]')) toggleProject(e.target); };
+  plist.onclick = e => {
+    if (!selecting || busy || e.target.matches('[data-pick-project]')) return;
+    const input = e.target.closest('[data-open]')?.querySelector('[data-pick-project]');
+    if (input) input.click();
+  };
+  $('#batchPdf').onclick = async () => {
+    busy = true;
+    updateSelection();
+    try { await printEstimates(ordered.filter(p => selected.has(p.id))); }
+    catch (e) { toast(`PDFを出力できませんでした。${e.message}`, { bad: true }); }
+    finally { busy = false; if (plist.isConnected) updateSelection(); }
+  };
+  $('#batchDelete').onclick = async () => {
+    const projects = ordered.filter(p => selected.has(p.id));
+    const names = projects.slice(0, 5).map(p => `・${p.name || '名前のない案件'}`);
+    if (projects.length > names.length) names.push(`ほか ${projects.length - names.length} 件`);
+    busy = true;
+    updateSelection();
+    try {
+      if (!(await ask(`${projects.length} 件の案件を削除しますか？`, names.join('\n'), { ok: '削除する', danger: true }))) return;
+      await removeProjects(projects);
+      if (plist.isConnected) finishSelection();
+      toast(`${projects.length} 件の案件を削除しました`, {
+        action: '元に戻す', ms: 10000,
+        onAction: async () => {
+          try { await restoreProjects(projects); if (state.route.name === 'projects') render(); toast(`${projects.length} 件の案件を戻しました`); }
+          catch (e) { toast(`案件を戻せませんでした。${e.message}`, { bad: true }); }
+        }
+      });
+    } catch (e) { toast(`案件を削除できませんでした。${e.message}`, { bad: true }); }
+    finally { busy = false; if (plist.isConnected && selecting) { updateSelection(); $('#batchDelete').focus(); } }
+  };
   draw();
 });

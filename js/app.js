@@ -231,16 +231,30 @@ function nextNumber() {
   return `${base}-${String(n).padStart(3, '0')}`;
 }
 
-export async function removeProject(p) {
-  state.projects = state.projects.filter(x => x.id !== p.id);
-  pending.delete(p.id);
-  undoer.forget(p.id);
-  await store.deleteProject(p.id);
+export function removeProjects(projects) {
+  const ids = new Set(projects.map(p => p.id));
+  const remove = async () => {
+    await store.deleteProjects([...ids]);
+    state.projects = state.projects.filter(p => !ids.has(p.id));
+    for (const id of ids) {
+      pending.delete(id);
+      undoer.forget(id);
+    }
+    if (!pending.size) setSave('ok');
+  };
+  // 保存と同じ列に並べ、削除直前の自動保存で案件が復活するのを防ぐ。
+  inflight = inflight.then(remove, remove);
+  return inflight;
 }
-export async function restoreProject(p) {
-  state.projects.unshift(p);
-  await store.putProject(p);
+export const removeProject = p => removeProjects([p]);
+
+export async function restoreProjects(projects) {
+  await store.putProjects(projects);
+  const ids = new Set(projects.map(p => p.id));
+  state.projects = [...projects, ...state.projects.filter(p => !ids.has(p.id))]
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
+export const restoreProject = p => restoreProjects([p]);
 
 export async function reload() {
   state.projects = (await store.listProjects()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));

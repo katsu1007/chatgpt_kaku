@@ -118,13 +118,20 @@ function showCompare(p, no) {
 }
 
 /* ---------- 印刷 ---------- */
-export async function printDoc(html) {
+export function printEstimates(projects) {
+  const date = today();
+  const opt = opts();
+  const html = projects.map(p => estimateHtml(p, 0, date, opt, true)).join('');
+  return printDoc(html, `見積書_${projects.length}件`);
+}
+
+export async function printDoc(html, fileTitle) {
   /* iPhoneアプリの中：印刷の画面が出ないので、アプリでPDFにして共有メニューを出す */
   const H = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pdf;
   if (H) {
     let css = '';
     try { css = await (await fetch('./css/app.css')).text(); } catch (e) { /* 無くても中身は出る */ }
-    const title = ((html.match(/<h1[^>]*>([^<]*)<\/h1>/) || [])[1] || '書類').trim();
+    const title = fileTitle || ((html.match(/<h1[^>]*>([^<]*)<\/h1>/) || [])[1] || '書類').trim();
     const name = `${title}_${today()}`.replace(/[\\/:*?"<>|]/g, '_');
     const docCss = css.split('\n').filter(l => /^\.doc[\s.{]/.test(l)).join('\n');
     H.postMessage({ name, html: `<!doctype html><html lang="ja"><head><meta charset="utf-8"><style>html,body{margin:0;background:#fff;color:#111;font-family:-apple-system,'Hiragino Sans','Hiragino Kaku Gothic ProN',sans-serif;-webkit-print-color-adjust:exact}${docCss}</style></head><body>${html}</body></html>` });
@@ -161,13 +168,13 @@ function totTable(t) {
     <tr><td>消費税（${t.taxRate}%）</td><td class="r">${yen(t.tax)}</td></tr>
     <tr class="g"><td>合計</td><td class="r">${yen(t.grand)}</td></tr></table>`;
 }
-export function estimateHtml(p, no, date, opt = opts()) {
+export function estimateHtml(p, no, date, opt = opts(), batch = false) {
   const t = totals(p, opt);
-  return `<div class="doc"><h1>御見積書</h1>
+  return `<div class="doc${batch ? ' batch-estimate' : ''}"><h1>御見積書</h1>
     <div class="dhead"><div style="flex:1"><div class="to">${esc(p.customer || '')}　様</div>
       <p style="margin:10px 0 0">下記のとおり御見積申し上げます。</p>
       <table class="meta" style="margin-top:8px"><tr><td>件名</td><td>${esc(p.name || '')}</td></tr><tr><td>現場</td><td>${esc(p.address || '')}</td></tr><tr><td>有効期限</td><td>${esc(p.expiry || '')}</td></tr></table></div>
-      <div><table class="meta" style="margin-left:auto"><tr><td>見積番号</td><td>${esc(p.number || '')}${no ? '（第' + no + '版）' : ''}</td></tr><tr><td>発行日</td><td>${esc(date || today())}</td></tr></table>${companyBlock()}</div></div>
+      <div><table class="meta" style="margin-left:auto"><tr><td>見積番号</td><td>${esc(p.number || '')}${no ? '（第' + no + '版）' : ''}</td></tr><tr><td>${batch ? '出力日' : '発行日'}</td><td>${esc(date || today())}</td></tr></table>${companyBlock()}</div></div>
     <div class="amount"><span>御見積金額（税込）</span><b>${yen(t.grand)}</b></div>
     ${itemsTable(p, t)}${totTable(t)}
     <div class="note">備考：${esc(p.note || '')}</div></div>`;
