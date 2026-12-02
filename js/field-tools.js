@@ -262,7 +262,7 @@ export function openSheetCompare(sheets, segments, filterLines) {
 }
 
 export function showTakeoffTrace({ x, y, layers, joins = [], existing, candidate, summary, accept,
-  title = '拾い直しの根拠', layerLabels = ['読めた線', '対象図の線', '区画エンジンに渡した線'] }) {
+  acceptLabel = '候補を追加', title = '拾い直しの根拠', layerLabels = ['読めた線', '対象図の線', '区画エンジンに渡した線'] }) {
   const labels = layerLabels;
   let stage = labels.length - 1;
   return new Promise(resolve => {
@@ -272,7 +272,7 @@ export function showTakeoffTrace({ x, y, layers, joins = [], existing, candidate
         ${labels.map((label, i) => `<button type="button" data-trace-stage="${i}">${label}</button>`).join('')}
         </div><canvas class="pdf-sheet" width="640" height="460" data-trace-map aria-label="拾い直しの根拠図"></canvas>
         <p class="small muted">青：元の区画　緑：候補の輪郭${joins.length ? '　橙：補った継ぎ目・敷居' : ''}　十字：タップした位置</p>`,
-      foot: `<button class="btn" data-close>閉じる</button>${accept ? '<button class="btn primary" data-trace-accept>候補を追加</button>' : ''}`,
+      foot: `<button class="btn" data-close>閉じる</button>${accept ? `<button class="btn primary" data-trace-accept>${esc(acceptLabel)}</button>` : ''}`,
       onClose: () => resolve(false)
     });
     const canvas = m.el.querySelector('[data-trace-map]'), ctx = canvas.getContext('2d');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addRoomOutlines, checkDxfLines, graphRoomAt, linesInSheet, repairOfficeFaces, straightenDoorThresholds } from '../js/geometry-check.js';
+import { addRoomOutlines, checkDxfLines, graphRoomAt, linesInSheet, repairOfficeFaces, straightenDoorThresholds, withoutContainedFurniture } from '../js/geometry-check.js';
 import { dxf } from '../js/cad.js';
 import { faceInteriorPoint } from '../js/drawing.js';
 import { pip } from '../js/lighting.js';
@@ -96,6 +96,43 @@ test('office recovery uses the corresponding existing floor only when the target
   assert.equal(recover(plan, [sheets[0], { ...sheets[1], title: '2階改修' }]), plan);
   const changedWall = { ...plan, segs: segs.slice(0, 2) };
   assert.equal(recover(changedWall, sheets), changedWall);
+});
+
+test('a contained furniture face is already part of the office area', () => {
+  const rect = (i, x, y, w, h) => ({ i, area: w * h, peri: 2 * (w + h),
+    poly: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] });
+  const room = rect(15, 0, 0, 12, 10), booth = rect(21, 2, 2, 2, 2);
+  const toilet = rect(22, 7, 2, 2, 2), neighbor = rect(23, 12, 1, 4, 6);
+  const plan = { faces: [room, booth, toilet, neighbor],
+    segs: room.poly.map((p, i) => [...p, ...room.poly[(i + 1) % 4]]) };
+  const sheets = [{ box: [-1, -1, 17, 11] }];
+  const labels = [{ t: '事務スペース', x: 5, y: 6 }, { t: '接客ブース', x: 2.5, y: 1.7 },
+    { t: '書棚', x: 7.8, y: 3 }, { t: 'トイレ', x: 8, y: 3.5 }];
+  const clean = (input = plan, protect = [], openings = {}, fixtures = []) =>
+    withoutContainedFurniture(input, sheets, labels, new Set(protect), openings, fixtures);
+  assert.deepEqual(clean().faces, [room, toilet, neighbor]);
+  assert.equal(clean(plan, [21]), plan);
+  assert.equal(clean(plan, [], { 21: [{ ty: 'd' }] }), plan);
+  assert.equal(clean(plan, [], {}, [{ t: 'sink', b: [2, 2, 3, 3] }]), plan);
+  const incompleteWall = { ...plan, segs: plan.segs.slice(0, 3) };
+  assert.equal(clean(incompleteWall), incompleteWall);
+});
+
+test('office recovery from a blank spot asks for review of a shaft at the boundary', () => {
+  const rect = (i, x, y, w, h) => ({ i, area: w * h, peri: 2 * (w + h),
+    poly: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] });
+  const candidate = rect(10, 0, 0, 8, 5);
+  const fragments = Array.from({ length: 5 }, (_, i) => rect(i, i + 1, 1, 0.75, 1));
+  const plan = { faces: fragments, segs: candidate.poly.map((p, i) => [...p, ...candidate.poly[(i + 1) % 4]]) };
+  const labels = [{ t: '事務スペース', x: 4, y: 3 }, { t: 'デスク', x: 2, y: 1 },
+    { t: '椅子', x: 3, y: 2 }, { t: 'PS', x: 4, y: 4.85 }];
+  const recover = (useLabels, reviewAt, protectedIds = new Set()) => repairOfficeFaces(plan, { faces: [candidate] },
+    [{ box: [-1, -1, 9, 6] }], useLabels, protectedIds, {}, { reviewAt });
+  assert.equal(recover(labels), plan);
+  assert.deepEqual(recover(labels, [4, 3]).faces.map(f => [f.area, f.officeBoundaryLabels]), [[40, ['PS']]]);
+  assert.equal(recover(labels, [4, 3], new Set([2])), plan);
+  assert.equal(recover([...labels, { t: '倉庫', x: 5, y: 2 }], [4, 3]), plan);
+  assert.equal(recover(labels, [4, 5.5]), plan);
 });
 
 test('the label anchor of a concave zone falls inside the selectable polygon', () => {

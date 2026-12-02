@@ -321,11 +321,11 @@ function sameFloorOfficeCandidates(candidates, sheets, office) {
   return options;
 }
 
-function nearOutline([x, y], points) {
+function nearOutline([x, y], points, tolerance = 0.18) {
   return points.some(([a, b], i) => {
     const [c, d] = points[(i + 1) % points.length], dx = c - a, dy = d - b;
     const fraction = Math.max(0, Math.min(1, ((x - a) * dx + (y - b) * dy) / (dx * dx + dy * dy || 1)));
-    return Math.hypot(x - a - dx * fraction, y - b - dy * fraction) <= 0.18;
+    return Math.hypot(x - a - dx * fraction, y - b - dy * fraction) <= tolerance;
   });
 }
 
@@ -343,26 +343,65 @@ function targetDoorRuns(open, outline) {
   return doors;
 }
 
-export function repairOfficeFaces(plan, alternate, sheets, texts, protectedIds, marks = {}) {
+function officeLabels(texts) {
+  const labels = joinTexts(texts).texts.map(text => ({ ...text, t: text.t.normalize('NFKC').trim() }));
+  return {
+    office: labels.filter(({ t }) => /^(?:事務(?:所|室|スペース)?|オフィス|.+課[・･]事務)$/.test(t)),
+    furnishing: labels.filter(({ t }) => /^(?:書棚|複合機|[ィイ]ス|椅子|受付カウンター|接客ブース|Interlink-R|T\d{3,4}|.*(?:デスク|テーブル|キャビネット|デスクパネル))$/.test(t)),
+    enclosedRoom: labels.filter(({ t }) => /^(?:PS|EPS|DS|EV|階段(?:室)?|トイレ|[男女]子トイレ|機械室|倉庫)$/i.test(t))
+  };
+}
+
+const insideFace = (face, { x, y }) => pip(x, y, face.poly);
+
+export function withoutContainedFurniture(plan, sheets, texts, protectedIds, openings, fixtures) {
+  if (!texts?.length || !sheets.length) return plan;
+  const { office, furnishing, enclosedRoom } = officeLabels(texts);
+  const furnitureNames = furnishing.filter(text => !/^T\d/.test(text.t));
+  if (!office.length || !furnitureNames.length) return plan;
+  const removed = new Set();
+  for (const outer of plan.faces) {
+    if (outer.area < 12 || outer.area > 160 || outer.hand || !outer.poly?.length ||
+        !office.some(text => insideFace(outer, text))) continue;
+    const box = faceBounds(outer.poly);
+    const matching = sheets.filter(sheet => sheet.kind !== 'table' && withinSheet(box, sheet.box));
+    if (matching.length !== 1 || perimeterSupport(outer.poly, plan.segs || [], box) < 0.9) continue;
+    for (const inner of plan.faces) {
+      if (inner === outer || inner.hand || inner.name || protectedIds.has(inner.i) ||
+          !inner.poly?.length || inner.area > 10 || inner.area > outer.area * 0.2 ||
+          (openings?.[inner.i] || []).some(run => run.ty === 'd')) continue;
+      const bounds = faceBounds(inner.poly);
+      if (!withinSheet(bounds, box) || !inner.poly.every(([x, y]) => pip(x, y, outer.poly))) continue;
+      if (enclosedRoom.some(text => insideFace(inner, text) || nearOutline([text.x, text.y], inner.poly, 0.12)) ||
+          (fixtures || []).some(fixture => fixture.t !== 'other' && fixture.b?.length === 4 && pip(
+            (fixture.b[0] + fixture.b[2]) / 2, (fixture.b[1] + fixture.b[3]) / 2, inner.poly))) continue;
+      if (!furnitureNames.some(text => insideFace(inner, text) || nearOutline([text.x, text.y], inner.poly, 0.45))) continue;
+      if (overlapCoverage(inner.poly, bounds, outer.poly).fraction === 1) removed.add(inner.i);
+    }
+  }
+  // Outer already includes these polygons. Adding their area would count the same floor twice.
+  return removed.size ? { ...plan, faces: plan.faces.filter(face => !removed.has(face.i)) } : plan;
+}
+
+export function repairOfficeFaces(plan, alternate, sheets, texts, protectedIds, marks = {}, { reviewAt } = {}) {
   if (!alternate?.faces?.length || !texts?.length || !sheets.length) return plan;
-  const annotate = joinTexts(texts).texts.map(text => ({ ...text, t: text.t.normalize('NFKC').trim() }));
-  const office = annotate.filter(({ t }) => /^(?:事務(?:所|室|スペース)?|オフィス|.+課[・･]事務)$/.test(t));
+  const { office, furnishing, enclosedRoom } = officeLabels(texts);
   if (!office.length) return plan;
-  const furnishing = annotate.filter(({ t }) => /^(?:書棚|複合機|(?:[ィイ]ス|椅子)|受付カウンター|Interlink-R|.*(?:デスク|テーブル|キャビネット|デスクパネル))$/.test(t));
-  const enclosedRoom = annotate.filter(({ t }) => /^(?:PS|EPS|DS|EV|階段(?:室)?|トイレ|[男女]子トイレ|機械室|倉庫)$/.test(t));
-  const insideFace = (face, text) => pip(text.x, text.y, face.poly);
   const candidates = alternate.faces.filter(face => face.area >= 12 && face.area <= 160 &&
-    face.poly?.length >= 3 && alternate.analysis?.marks?.[face.i]?.s !== 'out');
-  const transferred = sameFloorOfficeCandidates(candidates, sheets, office);
+    face.poly?.length >= 3 && alternate.analysis?.marks?.[face.i]?.s !== 'out' &&
+    (!reviewAt || pip(...reviewAt, face.poly)));
+  const transferred = reviewAt ? [] : sameFloorOfficeCandidates(candidates, sheets, office);
   let faces = plan.faces;
   for (const candidate of [...transferred, ...candidates]) {
     const roomLabel = office.find(text => insideFace(candidate, text));
+    const structures = enclosedRoom.filter(text => insideFace(candidate, text));
     if (!roomLabel || furnishing.filter(text => insideFace(candidate, text)).length < 2 ||
-        enclosedRoom.some(text => insideFace(candidate, text))) continue;
+        structures.some(text => !reviewAt || !/^(?:PS|EPS|DS)$/i.test(text.t) ||
+          !nearOutline([text.x, text.y], candidate.poly, 0.22))) continue;
     const bounds = faceBounds(candidate.poly);
     const scoped = sheets.filter(sheet => sheet.kind !== 'table' && withinSheet(bounds, sheet.box));
     if (scoped.length !== 1 || (candidate.target && scoped[0] !== candidate.target) ||
-        perimeterSupport(candidate.poly, plan.segs || [], bounds) < (candidate.target ? 0.89 : 0.82)) continue;
+        perimeterSupport(candidate.poly, plan.segs || [], bounds) < (reviewAt ? 0.9 : candidate.target ? 0.89 : 0.82)) continue;
 
     const fragments = [], frames = new Set();
     let conflict = false;
@@ -390,7 +429,8 @@ export function repairOfficeFaces(plan, alternate, sheets, texts, protectedIds, 
       fragments.push(face);
     }
     if (conflict || fragments.length < 5 || fragments.filter(face => face.area <= 5).length < 4) continue;
-    const anchor = fragments.find(face => insideFace(face, roomLabel));
+    const anchor = fragments.find(face => insideFace(face, roomLabel)) ||
+      (reviewAt ? fragments.reduce((a, b) => a.area > b.area ? a : b) : null);
     if (!anchor) continue;
     const runs = candidate.target ? targetDoorRuns(alternate.open, candidate.poly) : alternate.open?.[candidate.i] || [];
     const gaps = runs.filter(run => run.ty !== 'd').reduce((total, run) => total + run.len, 0);
@@ -398,7 +438,9 @@ export function repairOfficeFaces(plan, alternate, sheets, texts, protectedIds, 
     const replaced = new Set(fragments.map(face => face.i));
     faces = faces.filter(face => !replaced.has(face.i) || face === anchor).map(face =>
       face === anchor ? { ...face, poly: candidate.poly, area: candidate.area, peri: candidate.peri,
-        cx: roomLabel.x, cy: roomLabel.y, name: roomLabel.t, recoveredOpen: openings, officeRecovered: true } : frames.has(face.i) ? { ...face, officeFrame: true } : face);
+        cx: roomLabel.x, cy: roomLabel.y, name: roomLabel.t, recoveredOpen: openings, officeRecovered: true,
+        ...(structures.length ? { officeBoundaryLabels: [...new Set(structures.map(text => text.t))] } : {})
+      } : frames.has(face.i) ? { ...face, officeFrame: true } : face);
   }
   return faces === plan.faces ? plan : { ...plan, faces };
 }

@@ -1,4 +1,4 @@
-import { addRoomOutlines, checkDxfLines, detailGroups, graphRoomAt, linesInSheet, repairImportedFaces, repairOfficeFaces, straightenDoorThresholds } from './geometry-check.js';
+import { addRoomOutlines, checkDxfLines, detailGroups, graphRoomAt, linesInSheet, repairImportedFaces, repairOfficeFaces, straightenDoorThresholds, withoutContainedFurniture } from './geometry-check.js';
 import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet, showTakeoffTrace } from './field-tools.js';
 import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint, verifiedDimensionLines } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
@@ -350,10 +350,19 @@ export function sheetsOf(d) {
 /* 使わない図の中の区画（区画の真ん中が図枠の中）に「除外」の印 */
 export function sheetMarks(d) {
   const faces = d.plan?.faces || [];
-  const marks = multiSheetFaceMarks(faces, sheetsOf(d));
-  for (const face of faces) if (face.officeFrame) marks[face.i] = {
-    s: 'out', hide: true, type: 'sheet-boundary', why: '図枠全体の輪郭は拾いから外しています'
-  };
+  const sheets = sheetsOf(d), marks = multiSheetFaceMarks(faces, sheets);
+  for (const face of faces) {
+    const frame = d.analysis?.marks?.[face.i]?.type === 'frame' && face.poly?.length === 4 && !face.hand;
+    const wholeFrame = frame && sheets.some(({ box: [left, bottom, right, top] }) => {
+      if (face.area < (right - left) * (top - bottom) * 0.9) return false;
+      const xs = face.poly.map(([x]) => x), ys = face.poly.map(([, y]) => y);
+      return Math.abs(Math.min(...xs) - left) < 0.15 && Math.abs(Math.max(...xs) - right) < 0.15 &&
+        (Math.abs(Math.min(...ys) - bottom) < 0.15 || Math.abs(Math.max(...ys) - top) < 0.15);
+    });
+    if (face.officeFrame || wholeFrame) marks[face.i] = {
+      s: 'out', hide: true, type: 'sheet-boundary', why: '図枠全体の輪郭は拾いから外しています'
+    };
+  }
   return marks;
 }
 /* 表題欄の工事名称（どちらの読み取りでも出す）。案件の名前と違う時だけ「案件の名前に入れる」 */
@@ -1113,6 +1122,58 @@ function stepRooms(ctx) {
     if (mode !== 'meas') { meas.pts = []; meas.redo = []; }
     paintSel();
   };
+  const protectedDrawingFaces = (d, includeRooms = true) => new Set([...(includeRooms ? owner().keys() : []), ...Object.keys(d.faceOff || {}).map(Number),
+    ...Object.keys(d.faceJoin || {}).map(Number), ...Object.values(d.faceJoin || {}).map(Number),
+    ...(d.lights || []).map(light => light.face), ...(d.places || []).flatMap(place => place.faces || []), ...sel]);
+  const setOfficePlan = (d, plan) => {
+    const analysis = analyzeFrame({ segs: d.src2.segs?.length ? d.src2.segs : plan.segs,
+      faces: plan.faces, texts: d.src2.texts, fixtures: d.fixtures || [], doors: d.doors || [] });
+    const ids = new Set(plan.faces.map(face => String(face.i)));
+    if (d.open) d.open = Object.fromEntries(Object.entries(d.open).filter(([id]) => ids.has(id)));
+    d.plan = plan;
+    d.analysis = analysis;
+  };
+  const officeReviewAt = (d, x, y) => {
+    if (d.reader === 'v2' || !d.v2?.faces?.length) return null;
+    const sheets = sheetsOf(d).filter(({ use, kind, box }) => use && kind !== 'table' &&
+      x > box[0] && x < box[2] && y > box[1] && y < box[3]);
+    if (sheets.length !== 1) return null;
+    const original = d.plan;
+    const plan = repairOfficeFaces(original, d.v2, sheets, d.src2?.texts,
+      protectedDrawingFaces(d, false), d.analysis?.marks, { reviewAt: [x, y] });
+    const candidate = plan !== original && plan.faces.find(face => face.officeRecovered && !original.faces.includes(face));
+    if (!candidate) return null;
+    const kept = new Set(plan.faces.filter(face => face !== candidate).map(face => face.i));
+    const replaced = original.faces.filter(face => !kept.has(face.i));
+    const replacedIds = new Set(replaced.map(face => face.i));
+    const rooms = p.rooms.filter(room => room.src === 'plan' && room.faces?.some(id => replacedIds.has(id)));
+    if (rooms.length > 1 || rooms[0]?.faces.some(id => !replacedIds.has(id))) return null;
+    return { original, plan, candidate, replaced, room: rooms[0], box: sheets[0].box };
+  };
+  const reviewOffice = async (d, { original, plan, candidate, replaced, room, box }, x, y) => {
+    if (rescuePreview) return;
+    const labels = candidate.officeBoundaryLabels;
+    const updateNote = room ? `。登録済みの「${room.name}」の数量も更新します` : '';
+    const warning = labels?.length ? `。壁際に ${labels.join('・')} の表記があります。見積の範囲に合うか線を確認してください` : '';
+    rescuePreview = candidate.poly;
+    try {
+      const accepted = await showTakeoffTrace({ x, y, title: '事務スペースの拾い直し',
+        layers: [linesInSheet(original.segs || [], box)], layerLabels: ['対象図の線'],
+        existing: replaced.map(face => face.poly), candidate: candidate.poly,
+        summary: `家具まわりで分かれた ${replaced.length} 区画を、壁に沿う ${fmt(candidate.area, 2)}㎡ の候補で置き換えます${updateNote}${warning}。`,
+        accept: true, acceptLabel: 'この輪郭を使う' });
+      if (!accepted || p.drawing !== d || d.plan !== original || !body.isConnected || (room && !p.rooms.includes(room))) return;
+      setOfficePlan(d, plan);
+      mode = 'room'; sel.clear(); selGeoKey = '';
+      if (room) {
+        room.faces = [candidate.i]; regeo(room); syncDemoLines(p); syncWaste(p);
+      } else sel.add(candidate.i);
+      touch(p); resetUndo(p); draw();
+      if (room) toast(`「${room.name}」の床を ${fmt(room.area, 2)}㎡ に更新しました`);
+    } catch (error) {
+      toast(`区画を拾い直せませんでした。${error.message}`, { bad: true });
+    } finally { rescuePreview = null; if (body.isConnected && mode === 'rescue') paintSel(); }
+  };
   const draw = () => {
     /* 解析の作りを直した後に開いた図面は、覚えておいた文字・線から解析を作り直す（読み直さなくても図の分け方・工事名称が出る） */
     { const d = p.drawing; if (d && d.plan && d.analysis && d.src2 && d.analysis.ver !== R2VER) { try {
@@ -1142,21 +1203,19 @@ function stepRooms(ctx) {
       touch(p); rebaseUndo(p);
     }
     if (d?.plan && d.v2?.faces?.length && d.src2?.texts?.length && d.officeRepair !== 2 && d.reader !== 'v2') {
-      const protectedIds = new Set([...owner().keys(), ...Object.keys(d.faceOff || {}).map(Number),
-        ...Object.keys(d.faceJoin || {}).map(Number), ...Object.values(d.faceJoin || {}).map(Number),
-        ...(d.lights || []).map(light => light.face), ...(d.places || []).flatMap(place => place.faces || []),
-        ...sel]);
-      const plan = repairOfficeFaces(d.plan, d.v2, d.analysis?.sheets || [], d.src2.texts, protectedIds, d.analysis?.marks);
+      const plan = repairOfficeFaces(d.plan, d.v2, d.analysis?.sheets || [], d.src2.texts,
+        protectedDrawingFaces(d), d.analysis?.marks);
       if (plan !== d.plan) {
-        const analysis = analyzeFrame({ segs: d.src2.segs?.length ? d.src2.segs : plan.segs,
-          faces: plan.faces, texts: d.src2.texts, fixtures: d.fixtures || [], doors: d.doors || [] });
-        const ids = new Set(plan.faces.map(face => String(face.i)));
-        if (d.open) d.open = Object.fromEntries(Object.entries(d.open).filter(([id]) => ids.has(id)));
-        d.plan = plan;
-        d.analysis = analysis;
+        setOfficePlan(d, plan);
         d.officeRepair = 2;
         touch(p); rebaseUndo(p);
       } else d.officeRepair = 2;
+    }
+    if (d?.plan && d.src2?.texts?.length && d.plan.furnitureChecked !== (d.reader || 'original')) {
+      const plan = withoutContainedFurniture(d.plan, d.analysis?.sheets || [], d.src2.texts,
+        protectedDrawingFaces(d), d.open, d.fixtures);
+      plan.furnitureChecked = d.reader || 'original';
+      if (plan !== d.plan) { setOfficePlan(d, plan); touch(p); rebaseUndo(p); }
     }
     if (!d?.plan) dwgFs = false;
     body.innerHTML = drawingCard(p, dwgFs) + `<div class="rooms">${p.rooms.map((r, i) => roomCard(r, i, p)).join('') || `<div class="card empty"><b>まだ部屋がありません</b>下のボタンで部屋を足してください。</div>`}</div>
@@ -1168,6 +1227,7 @@ function stepRooms(ctx) {
     if (p.drawing && p.drawing.plan && p.drawing.plan.order !== 2) { orderFacesOf(p.drawing.plan); p.drawing.plan.order = 2; touch(p); rebaseUndo(p); }
     if (p.drawing && p.drawing.plan) {
       const pickBounds = sheetMarks(p.drawing);
+      let officeGap = null;
       const blockedPoint = (x, y) => {
         const hits = p.drawing.plan.faces.filter(face => (blockedDimension(face.i) || pickBounds[face.i]?.type === 'sheet') && pip(x, y, face.poly));
         if (hits.some(face => blockedDimension(face.i))) return '寸法線の範囲を拾いから外しています';
@@ -1175,10 +1235,18 @@ function stepRooms(ctx) {
       };
       view = planView(body.querySelector('#dwgView'), p.drawing.plan, {
         pickFace: face => !blockedFace(face.i, pickBounds),
-        skipNearbyPick: blockedPoint,
+        skipNearbyPick: (x, y) => {
+          if (blockedPoint(x, y)) return true;
+          officeGap = officeReviewAt(p.drawing, x, y);
+          return !!officeGap;
+        },
         onEmptyTap: (x, y) => {
           const reason = blockedPoint(x, y);
           if (reason) toast(reason);
+          else if (officeGap) {
+            const review = officeGap; officeGap = null;
+            reviewOffice(p.drawing, review, x, y);
+          }
           else toast('この場所には区画が見つかりません', {
             action: '区画を探し直す',
             onAction: () => { if (body.isConnected && mode === 'room') startDrawingTool('rescue'); },
@@ -1210,7 +1278,8 @@ function stepRooms(ctx) {
             if (rescuePreview) return;
             const drawing = p.drawing;
             const plan = drawing.plan;
-            const containing = plan.faces.filter(face => face.poly?.length && pip(x, y, face.poly) && !drawing.faceOff?.[face.i])
+            const containing = plan.faces.filter(face => face.poly?.length && pip(x, y, face.poly) &&
+              !drawing.faceOff?.[face.i] && !blockedFace(face.i, pickBounds))
               .sort((a, b) => a.area - b.area)[0];
             const allSheets = sheetsOf(drawing);
             const sheets = allSheets.filter(sheet => sheet.use && sheet.kind !== 'table' &&
@@ -1236,10 +1305,11 @@ function stepRooms(ctx) {
               } finally { rescuePreview = null; }
               return;
             }
+            const office = officeReviewAt(drawing, x, y);
+            if (office) return reviewOffice(drawing, office, x, y);
             const scopedLines = linesInSheet(plan.segs || [], scope?.box);
             const keyOfLine = line => line.slice(0, 4).join(',');
-            const dimensionKeys = new Set(dimensionBands(scopedLines, drawing.src2?.texts || [])
-              .filter(dimension => dimension.line).map(dimension => keyOfLine(dimension.line)));
+            const dimensionKeys = new Set(verifiedDimensionLines(scopedLines, drawing.src2?.texts || []).map(keyOfLine));
             const wallCandidates = scopedLines.filter(line => !dimensionKeys.has(keyOfLine(line)));
             let result = graphRoomAt(wallCandidates, x, y, scope?.box), detailsRemoved = 0;
             if (!result.candidate && drawing.src2?.detailSegs?.length) {
@@ -1269,8 +1339,9 @@ function stepRooms(ctx) {
               canAdd && containing ? '追加すると元の区画を拾い対象から外します' : ''].filter(Boolean).join(' · ');
             rescuePreview = points;
             paintSel();
-            const layers = [plan.segs || [], scopedLines, fallback ? wallCandidates : result.inputLines.map(l => [l.x1,l.y1,l.x2,l.y2])];
-            const accepted = await showTakeoffTrace({ x, y, layers, joins: [...(result.joins || []), ...openings.map(run => ({x1:run.a[0],y1:run.a[1],x2:run.b[0],y2:run.b[1]}))], existing: containing?.poly, candidate: points, summary: message, accept: canAdd });
+            const layers = [scopedLines, wallCandidates, fallback ? wallCandidates : result.inputLines.map(l => [l.x1,l.y1,l.x2,l.y2])];
+            const layerLabels = ['対象図の線', '寸法線を除いた線', '区画エンジンに渡した線'];
+            const accepted = await showTakeoffTrace({ x, y, layers, layerLabels, joins: [...(result.joins || []), ...openings.map(run => ({x1:run.a[0],y1:run.a[1],x2:run.b[0],y2:run.b[1]}))], existing: containing?.poly, candidate: points, summary: message, accept: canAdd });
             rescuePreview = null;
             if (p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
             if (accepted) addManualFace(points, true, containing, openings);
