@@ -2,7 +2,7 @@ import { buildPlanarGraph } from '../original/planar-geometry.js';
 import { dimensionBands } from './reader2/dimensions.js';
 import { linesInSheet, roomEvidenceInSheet } from './reader2/sheets.js';
 import { classifyRoomLines } from './reader2/room-lines.js';
-import { cutShaftAtWall, outlineOfCells } from './reader2/room-boundaries.js';
+import { cutDoorSweeps, cutShaftAtWall, outlineOfCells } from './reader2/room-boundaries.js';
 export { linesInSheet } from './reader2/sheets.js';
 import { pip } from './lighting.js';
 import { joinTexts } from './reader2/text.js';
@@ -240,6 +240,54 @@ export function repairImportedFaces(plan, sheets, source, doors, protectedIds) {
     }
   }
   return changed ? { ...plan, faces } : plan;
+}
+
+export function trimImportedDoorSweeps(plan, sheets, texts, doors, open, protectedIds) {
+  if (!doors.length || !plan.segs?.length) return plan;
+  const usable = plan.faces.filter(face => !face.hand && !face.faceReview && !face.officeRecovered &&
+    !protectedIds.has(face.i) && face.area >= 0.6 && face.poly?.length >= 8);
+  if (!usable.length) return plan;
+  const bySheet = new Map();
+  for (const face of usable) {
+    const bounds = faceBounds(face.poly);
+    if (!doors.some(({ c }) => c && c[0] >= bounds[0] - 0.08 && c[0] <= bounds[2] + 0.08 &&
+        c[1] >= bounds[1] - 0.08 && c[1] <= bounds[3] + 0.08)) continue;
+    const matches = sheets.filter(({ box }) => withinSheet(bounds, box));
+    if (matches.length !== 1 || matches[0].kind === 'table') continue;
+    const faces = bySheet.get(matches[0]) || [];
+    faces.push(face);
+    bySheet.set(matches[0], faces);
+  }
+  const revised = new Map();
+  for (const [sheet, faces] of bySheet) {
+    const evidence = roomEvidenceInSheet(sheet, sheets, plan.segs, texts, doors);
+    if (!evidence.doors.length) continue;
+    const { thresholds } = classifyRoomLines(evidence.lines, evidence.texts, evidence.doors);
+    if (!thresholds.length) continue;
+    for (const face of faces) {
+      const update = cutDoorSweeps(face.poly, thresholds);
+      if (!update) continue;
+      const { points, area, runs } = update;
+      const centerOf = run => [(run.a[0] + run.b[0]) / 2, (run.a[1] + run.b[1]) / 2];
+      const previous = (face.recoveredOpen || open?.[face.i] || []).filter(run => {
+        if (!run.a || !run.b || !run.n) return false;
+        const [x, y] = centerOf(run);
+        if (runs.some(next => {
+          const [a, b] = centerOf(next);
+          return Math.hypot(x - a, y - b) < 0.14;
+        })) return false;
+        const [dx, dy] = run.n;
+        return pip(x - dx * 0.085, y - dy * 0.085, points) && !pip(x + dx * 0.085, y + dy * 0.085, points);
+      });
+      const peri = points.reduce((sum, [x, y], i) => {
+        const [a, b] = points[(i + 1) % points.length];
+        return sum + Math.hypot(x - a, y - b);
+      }, 0);
+      const [cx, cy] = pip(face.cx, face.cy, points) ? [face.cx, face.cy] : faceInteriorPoint(points);
+      revised.set(face.i, { ...face, poly: points, area, peri, cx, cy, recoveredOpen: [...previous, ...runs] });
+    }
+  }
+  return revised.size ? { ...plan, faces: plan.faces.map(face => revised.get(face.i) || face) } : plan;
 }
 
 function faceBounds(points) {

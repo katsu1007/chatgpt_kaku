@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { addRoomOutlines, checkDxfLines, compareFloorReadings, confirmedRoomName, graphRoomAt, linesInSheet, repairOfficeFaces, roomLabelsForRegistration, straightenDoorThresholds, withoutContainedFurniture } from '../js/geometry-check.js';
+import { addRoomOutlines, checkDxfLines, compareFloorReadings, confirmedRoomName, graphRoomAt, linesInSheet, repairOfficeFaces, roomLabelsForRegistration, straightenDoorThresholds, trimImportedDoorSweeps, withoutContainedFurniture } from '../js/geometry-check.js';
 import { dxf, jww } from '../js/cad.js';
 import { faceInteriorPoint } from '../js/drawing.js';
 import { pip } from '../js/lighting.js';
@@ -223,4 +223,41 @@ test('an office fragmented by furniture can be registered with a CAD-supported s
   assert.equal(recover(plan, [2]), plan);
   const incomplete = { ...plan, segs: plan.segs.slice(0, -1) };
   assert.equal(recover(incomplete), incomplete);
+});
+
+test('a confirmed door sweep loses only its arc and retains the other room openings', () => {
+  const r = 0.8, mid = Math.SQRT1_2 * r;
+  const arc = Array.from({ length: 9 }, (_, i) => {
+    const a = (8 - i) * Math.PI / 16;
+    return [2 + r * Math.cos(a), r * Math.sin(a)];
+  });
+  const jambs = [[0, 0, 2, 0], [2.8, 0, 4, 0]];
+  const walls = [[4, 0, 4, -3], [4, -3, 0, -3], [0, -3, 0, 0]];
+  const openLeaf = [2, 0, 2, 0.8];
+  for (const transform of [([x, y]) => [x, y], ([x, y]) => [-y, x], ([x, y]) => [-x, y]]) {
+    const outline = [[0, 0], [2, 0], ...arc, [4, 0], [4, -3], [0, -3]].map(transform);
+    const face = { i: 1, area: 12.5, cx: 2, cy: -1, poly: outline };
+    const plan = { faces: [face], segs: [...jambs, ...walls, openLeaf]
+      .map(line => [...transform(line.slice(0, 2)), ...transform(line.slice(2))]) };
+    const doors = [{ c: transform([2, 0]), m: transform([2 + mid, mid]), r }];
+    const originalRun = { ty: 'd', len: 0.75, a: transform([0, -1]), b: transform([0, -1.75]), n: transform([-1, 0]) };
+    const open = { 1: [originalRun] };
+    const scope = { box: [-6, -6, 6, 6], kind: 'plan' };
+    const trim = (p = plan, sheets = [scope], protectedIds = []) =>
+      trimImportedDoorSweeps(p, sheets, [], doors, open, new Set(protectedIds));
+    const [repaired] = trim().faces;
+    assert.ok(Math.abs(repaired.area - 12) < 1e-9);
+    assert.equal(repaired.peri, 14);
+    assert.equal(repaired.recoveredOpen.length, 2);
+    assert.deepEqual(repaired.recoveredOpen[0], originalRun);
+    assert.equal(repaired.recoveredOpen[1].len, 0.8);
+    assert.ok(!pip(...transform([2.4, 0.3]), repaired.poly));
+    assert.ok(pip(...transform([2.4, -0.3]), repaired.poly));
+    const unresolved = { ...plan, segs: plan.segs.slice(0, -1) };
+    assert.equal(trim(unresolved), unresolved);
+    assert.equal(trim(plan, [scope, { ...scope }]), plan);
+    assert.equal(trim(plan, [scope], [1]), plan);
+    const done = trim();
+    assert.equal(trim(done), done);
+  }
 });

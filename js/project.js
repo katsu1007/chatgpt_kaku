@@ -1,4 +1,4 @@
-import { addRoomOutlines, checkDxfLines, compareFloorReadings, confirmedRoomName, detailGroups, floorReadingFaces, graphRoomAt, linesInSheet, repairImportedFaces, repairOfficeFaces, roomLabelsForRegistration, straightenDoorThresholds, withoutContainedFurniture } from './geometry-check.js';
+import { addRoomOutlines, checkDxfLines, compareFloorReadings, confirmedRoomName, detailGroups, floorReadingFaces, graphRoomAt, linesInSheet, repairImportedFaces, repairOfficeFaces, roomLabelsForRegistration, straightenDoorThresholds, trimImportedDoorSweeps, withoutContainedFurniture } from './geometry-check.js';
 import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet, showTakeoffTrace } from './field-tools.js';
 import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint, roomRegistrationSheet, roomRegistrationSheetGroups, verifiedDimensionLines } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
@@ -1350,6 +1350,19 @@ function stepRooms(ctx) {
       if (alternate?.faces) alternate.faces = repair({ ...d.plan, faces: alternate.faces }, alternate.analysis, protectedIds).faces;
       d.faceRepair = 1;
       touch(p); rebaseUndo(p);
+    }
+    if (d?.plan && d.doors?.length && d.doorSweepRepair !== 1 && d.src2) {
+      const protectedIds = protectedDrawingFaces(d);
+      const repair = (plan, analysis, open) => trimImportedDoorSweeps(plan, analysis?.sheets || [],
+        d.src2.texts || [], d.doors, open, protectedIds);
+      const before = d.plan, alternate = d.reader === 'v2' ? d.v1 : d.v2;
+      d.plan = repair(before, d.analysis, d.open);
+      const beforeAlternate = alternate?.faces;
+      if (beforeAlternate?.length) {
+        alternate.faces = repair({ ...d.plan, faces: beforeAlternate }, alternate.analysis, alternate.open).faces;
+      }
+      d.doorSweepRepair = 1;
+      if (before !== d.plan || beforeAlternate !== alternate?.faces) { touch(p); rebaseUndo(p); }
     }
     if (d?.plan && d.v2?.faces?.length && d.src2?.texts?.length && d.officeRepair !== 2 && d.reader !== 'v2') {
       const plan = repairOfficeFaces(d.plan, d.v2, d.analysis?.sheets || [], d.src2.texts,

@@ -41,7 +41,7 @@ export function classifyRoomLines(lines, texts, doors = []) {
     if (!parts) continue;
     for (const { line } of parts.leaves) leaves.add(line);
     for (const pair of parts.pairs) {
-      thresholds.set(key(pair.threshold), pair.threshold);
+      thresholds.set(key(pair.threshold), { line: pair.threshold, door });
       for (const line of pair.jambs) jambs.add(line);
     }
   }

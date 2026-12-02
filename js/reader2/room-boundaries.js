@@ -97,12 +97,68 @@ function simpleRing(polygon) {
   return rings.length === 1 ? rings[0] : null;
 }
 
+function sweepAtThreshold(polygon, { line: [x, y, a, b], door: { c, m, r } }) {
+  const length = Math.hypot(a - x, b - y);
+  const ux = (a - x) / length, uy = (b - y) / length;
+  const side = Math.sign((m[1] - c[1]) * ux - (m[0] - c[0]) * uy);
+  const normal = [-uy * side, ux * side];
+  if (!side) return null;
+  const ends = [[x, y], [a, b]].map(([px, py]) => polygon.flatMap(([vx, vy], i) =>
+    Math.hypot(px - vx, py - vy) <= 0.012 ? [i] : []));
+  if (ends.some(indices => indices.length !== 1)) return null;
+  for (const from of [0, 1]) {
+    const start = ends[from][0], end = ends[1 - from][0];
+    const count = (end - start + polygon.length) % polygon.length;
+    if (count < 7 || count > 80 || count >= polygon.length - 2) continue;
+    const path = Array.from({ length: count - 1 }, (_, i) => polygon[(start + i + 1) % polygon.length]);
+    const local = path.map(([px, py]) => {
+      const dx = px - c[0], dy = py - c[1];
+      return { along: dx * ux + dy * uy, across: dx * normal[0] + dy * normal[1], radius: Math.hypot(dx, dy) };
+    });
+    if (local.some(p => p.along < -0.055 || p.across < -0.055 || p.radius > r + 0.055)) continue;
+    const arc = local.filter(p => Math.abs(p.radius - r) <= 0.025);
+    const angles = arc.map(p => Math.atan2(p.across, p.along));
+    if (arc.length < 5 || Math.max(...angles) - Math.min(...angles) < Math.PI * 0.38 ||
+        !arc.some(p => Math.abs(p.across - p.along) <= 0.14 * r)) continue;
+    const points = Array.from({ length: polygon.length - count + 1 }, (_, i) => polygon[(end + i) % polygon.length]);
+    const removed = Math.abs(signedPolygonArea(polygon)) - Math.abs(signedPolygonArea(points));
+    if (removed < 0.6 * r * r || removed > 0.96 * r * r) continue;
+    const center = [(x + a) / 2, (y + b) / 2];
+    const outside = center.map((value, i) => value + 0.035 * normal[i]);
+    const inside = center.map((value, i) => value - 0.035 * normal[i]);
+    if (!pip(...inside, points) || pip(...outside, points) || !pip(...outside, polygon)) continue;
+    const closed = buildPlanarGraph(points.map((point, i) => graphLine([...point, ...points[(i + 1) % points.length]])));
+    if (closed.faces.length !== 1 || closed.faces[0].points.length !== points.length) continue;
+    return { points, removed, run: { ty: 'd', len: Math.round(length * 1000) / 1000, a: [x, y], b: [a, b], n: normal } };
+  }
+  return null;
+}
+
+export function cutDoorSweeps(polygon, thresholds) {
+  let points = polygon;
+  const runs = [];
+  const byDoor = new Map();
+  for (const threshold of thresholds) {
+    const options = byDoor.get(threshold.door) || [];
+    options.push(threshold);
+    byDoor.set(threshold.door, options);
+  }
+  for (const options of byDoor.values()) {
+    const cuts = options.map(threshold => sweepAtThreshold(points, threshold)).filter(Boolean);
+    const cut = cuts.sort((a, b) => b.removed - a.removed)[0];
+    if (!cut) continue;
+    points = cut.points;
+    runs.push(cut.run);
+  }
+  return runs.length ? { points, runs, area: Math.abs(signedPolygonArea(points)) } : null;
+}
+
 export function roomFromThresholds({ boundary, thresholds }, x, y, box) {
   if (!thresholds.length) return null;
   const radius = 10;
   const nearby = ([a, b, c, d]) => Math.max(a, c) > x - radius && Math.min(a, c) < x + radius &&
     Math.max(b, d) > y - radius && Math.min(b, d) < y + radius;
-  const doors = thresholds.filter(nearby);
+  const doors = thresholds.map(({ line }) => line).filter(nearby);
   if (!doors.length) return null;
   const build = minimum => {
     const walls = boundary.filter(({ length, jamb, line }) => (jamb || length >= minimum) && nearby(line));
