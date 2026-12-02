@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { addRoomOutlines, checkDxfLines, compareFloorReadings, confirmedRoomName, graphRoomAt, linesInSheet, repairOfficeFaces, roomLabelsForRegistration, straightenDoorThresholds, trimImportedDoorSweeps, withoutContainedFurniture } from '../js/geometry-check.js';
+import { addRoomOutlines, checkDxfLines, compareFloorReadings, confirmedRoomName, graphRoomAt, linesInSheet, recoverMissingDoorRooms, repairOfficeFaces, roomLabelsForRegistration, straightenDoorThresholds, trimImportedDoorSweeps, withoutContainedFurniture } from '../js/geometry-check.js';
 import { dxf, jww } from '../js/cad.js';
 import { faceInteriorPoint } from '../js/drawing.js';
 import { pip } from '../js/lighting.js';
@@ -260,4 +260,40 @@ test('a confirmed door sweep loses only its arc and retains the other room openi
     const done = trim();
     assert.equal(trim(done), done);
   }
+});
+
+test('import recovers a connected floor when two readings agree around several doors', () => {
+  const r = 0.7, diagonal = r * Math.SQRT1_2;
+  const hinges = [1, 2.5, 4];
+  const doors = hinges.map(x => ({ c: [x, 0], m: [x + diagonal, diagonal], r }));
+  const rect = (i, x, y, w, h) => ({ i, area: w * h, cx: x + w / 2, cy: y + h / 2,
+    poly: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] });
+  const rooms = [rect(1, 1, 2, 1, 1), rect(2, 3, 1, 1.5, 0.8), rect(3, 6.2, 1, 0.5, 1)];
+  const base = [[0,0,1,0], [1.7,0,2.5,0], [3.2,0,4,0], [4.7,0,6,0],
+    [6,0,6,4], [6,4,0,4], [0,4,0,0], ...hinges.map(x => [x, 0, x, r])];
+  const notch = (w, h) => [[2,4,2,4-h], [2,4-h,2+w,4-h], [2+w,4-h,2+w,4]];
+  const plan = { faces: rooms, segs: [...base, ...notch(0.15, 0.45)] };
+  const sheet = { box: [-1,-1,8,6], kind: 'plan' };
+  const alternate = { faces: [rect(10, 0, 0, 6, 4)], open: { 10: hinges.map(x =>
+    ({ ty: 'd', len: r, a: [x, 0], b: [x + r, 0], n: [0, -1] })) } };
+  const recover = (p = plan, alternative = alternate, lock = [], scopes = [sheet]) =>
+    recoverMissingDoorRooms(p, alternative, scopes, [], doors, new Set(lock));
+  const result = recover();
+  assert.deepEqual(result.faces.map(f => f.i), [2, 3]);
+  const [floor, exterior] = result.faces;
+  assert.equal(exterior, rooms[2]);
+  assert.ok(Math.abs(floor.area - 23.9325) < 1e-8);
+  assert.ok(pip(1, 1, floor.poly));
+  assert.ok(!pip(2.07, 3.7, floor.poly));
+  assert.deepEqual(floor.recoveredOpen.map(r => r.len), [0.7, 0.7, 0.7]);
+  assert.equal(recover(result), result);
+  assert.equal(recover(plan, alternate, [1]), plan);
+  assert.equal(recover(plan, alternate, [], [sheet, { ...sheet }]), plan);
+  const crosses = { ...plan, faces: [...rooms, rect(6, 5.3, 1, 1.2, 1)] };
+  assert.equal(recover(crosses), crosses);
+  const displacedDoor = { ...alternate, open: { 10: alternate.open[10].map((run, i) => i === 0
+    ? { ...run, a: [7, 4], b: [7.7, 4] } : run) } };
+  assert.equal(recover(plan, displacedDoor), plan);
+  const largeDisagreement = { ...plan, segs: [...base, ...notch(0.15, 1.02)] };
+  assert.equal(recover(largeDisagreement), largeDisagreement);
 });

@@ -153,6 +153,36 @@ export function cutDoorSweeps(polygon, thresholds) {
   return runs.length ? { points, runs, area: Math.abs(signedPolygonArea(points)) } : null;
 }
 
+const matchingDoor = (a, b) => Math.hypot(a.a[0] - b.a[0], a.a[1] - b.a[1]) <= 0.025 &&
+  Math.hypot(a.b[0] - b.b[0], a.b[1] - b.b[1]) <= 0.025 && a.n[0] * b.n[0] + a.n[1] * b.n[1] > 0.98;
+
+// Only narrow CAD slivers can differ. Rebuild the common polygon from
+// the intersection after the two readings agree on the door locations.
+function commonDoorRoom(fine, coarse) {
+  const outlines = [fine.points, coarse.points];
+  const graph = buildPlanarGraph(outlines.flatMap(ring =>
+    ring.map((point, i) => graphLine([...point, ...ring[(i + 1) % ring.length]]))), { snapTolerance: 0.001 });
+  const shared = [];
+  let difference = 0;
+  for (const cell of graph.faces) {
+    const ring = cell.points.map(p => [p.x, p.y]);
+    const at = faceInteriorPoint(ring);
+    const matches = outlines.filter(outline => pip(...at, outline)).length;
+    if (matches === 2) { shared.push(cell); continue; }
+    if (matches === 0) continue;
+    const x = ring.map(p => p[0]), y = ring.map(p => p[1]);
+    if (cell.area > 0.11 || Math.min(Math.max(...x) - Math.min(...x), Math.max(...y) - Math.min(...y)) > 0.18) return null;
+    difference += cell.area;
+  }
+  if (!difference || difference > Math.min(0.19, fine.area * 0.03)) return null;
+  const points = outlineOfCells(graph, shared);
+  if (!points) return null;
+  const area = Math.abs(signedPolygonArea(points));
+  if (area > Math.min(fine.area, coarse.area) + 0.005 ||
+      Math.abs(fine.area + coarse.area - 2 * area - difference) > 0.005) return null;
+  return { ...fine, points, area };
+}
+
 export function roomFromThresholds({ boundary, thresholds }, x, y, box) {
   if (!thresholds.length) return null;
   const radius = 10;
@@ -185,7 +215,7 @@ export function roomFromThresholds({ boundary, thresholds }, x, y, box) {
       if (!sides[0] || !sides.every(side => side === sides[0])) continue;
       const n = [dx * sides[0], dy * sides[0]];
       if (!runs.some(run => Math.hypot(run.a[0] - x, run.a[1] - y) < 0.12 &&
-          Math.hypot(run.b[0] - a, run.b[1] - b) < 0.12)) runs.push({ ty: 'd', len, a: [x, y], b: [a, b], n });
+          Math.hypot(run.b[0] - a, run.b[1] - b) < 0.12)) runs.push({ ty: 'd', len: Math.round(len * 1000) / 1000, a: [x, y], b: [a, b], n });
     }
     return runs.length ? { area: Math.abs(signedPolygonArea(points)), points, runs, local: walls.length,
       inputLines, faces: graph.faces.length } : null;
@@ -197,6 +227,12 @@ export function roomFromThresholds({ boundary, thresholds }, x, y, box) {
     const t = Math.max(0, Math.min(1, ((x - a) * dx + (y - b) * dy) / (dx * dx + dy * dy)));
     return Math.hypot(x - a - dx * t, y - b - dy * t) <= 0.035;
   });
-  if (!fine.points.every(p => touchesRing(p, coarse.points)) || !coarse.points.every(p => touchesRing(p, fine.points))) return null;
-  return fine;
+  const confirmedDoors = fine.runs.length === coarse.runs.length &&
+    fine.runs.every(run => coarse.runs.filter(other => matchingDoor(run, other)).length === 1) ? fine.runs.length : 0;
+  if (fine.points.every(p => touchesRing(p, coarse.points)) && coarse.points.every(p => touchesRing(p, fine.points))) {
+    return { ...fine, confirmedDoors };
+  }
+  if (confirmedDoors < 3) return null;
+  const shared = commonDoorRoom(fine, coarse);
+  return shared ? { ...shared, confirmedDoors } : null;
 }

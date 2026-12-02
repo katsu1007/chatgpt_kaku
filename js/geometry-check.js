@@ -2,7 +2,7 @@ import { buildPlanarGraph } from '../original/planar-geometry.js';
 import { dimensionBands } from './reader2/dimensions.js';
 import { linesInSheet, roomEvidenceInSheet } from './reader2/sheets.js';
 import { classifyRoomLines } from './reader2/room-lines.js';
-import { cutDoorSweeps, cutShaftAtWall, outlineOfCells } from './reader2/room-boundaries.js';
+import { cutDoorSweeps, cutShaftAtWall, outlineOfCells, roomFromThresholds } from './reader2/room-boundaries.js';
 export { linesInSheet } from './reader2/sheets.js';
 import { pip } from './lighting.js';
 import { joinTexts } from './reader2/text.js';
@@ -308,6 +308,69 @@ function overlapCoverage(original, box, candidate) {
     }
   }
   return { area: shared * step * step, fraction: total ? shared / total : 0 };
+}
+
+export function recoverMissingDoorRooms(plan, alternate, sheets, texts, doors, protectedIds) {
+  if (!alternate?.faces?.length || !doors.length || !plan.segs?.length) return plan;
+  const evidenceBySheet = new Map();
+  let faces = plan.faces;
+  for (const reference of alternate.faces) {
+    const referenceDoors = (alternate.open?.[reference.i] || []).filter(run => run.ty === 'd' && run.a && run.b);
+    if (referenceDoors.length < 3 || reference.hand || reference.officeRecovered || reference.faceReview ||
+        !(reference.area >= 3 && reference.area <= 32) || !reference.poly?.length ||
+        alternate.analysis?.marks?.[reference.i]) continue;
+    const referenceBox = faceBounds(reference.poly);
+    const matches = sheets.filter(({ box }) => withinSheet(referenceBox, box));
+    if (matches.length !== 1 || matches[0].kind === 'table') continue;
+    const [sheet] = matches;
+    const fragmentsInReference = faces.filter(face => !face.hand && !face.recoveredOpen && !face.name && !protectedIds.has(face.i) &&
+      face.poly?.length >= 3 && face.area >= 0.45 && face.area < reference.area * 0.3 &&
+      pip(face.cx, face.cy, reference.poly));
+    if (fragmentsInReference.length < 2) continue;
+    if (!evidenceBySheet.has(sheet)) {
+      const evidence = roomEvidenceInSheet(sheet, sheets, plan.segs, texts, doors);
+      evidenceBySheet.set(sheet, classifyRoomLines(evidence.lines, evidence.texts, evidence.doors));
+    }
+    const candidate = roomFromThresholds(evidenceBySheet.get(sheet), ...faceInteriorPoint(reference.poly), sheet.box);
+    if (!candidate || candidate.confirmedDoors < 3 || candidate.area < reference.area * 0.55) continue;
+    const bounds = faceBounds(candidate.points);
+    if (overlapCoverage(candidate.points, bounds, reference.poly).fraction < 0.97) continue;
+    if (candidate.runs.filter(run => referenceDoors.some(other => {
+      const x = (run.a[0] + run.b[0] - other.a[0] - other.b[0]) / 2;
+      const y = (run.a[1] + run.b[1] - other.a[1] - other.b[1]) / 2;
+      return Math.hypot(x, y) < 0.1 && Math.abs(run.len - other.len) < 0.08;
+    })).length < 3) continue;
+
+    // Every overlapping face must be an untouched fragment entirely inside
+    // the recovered floor. A neighboring room or existing edit vetoes the merge.
+    const fragments = new Set();
+    let areas = 0, conflict = false;
+    for (const face of faces) {
+      if (!face.poly || face.poly.length < 3) continue;
+      const box = faceBounds(face.poly);
+      if (box[0] >= bounds[2] || box[1] >= bounds[3] || box[2] <= bounds[0] || box[3] <= bounds[1]) continue;
+      const overlap = overlapCoverage(face.poly, box, candidate.points);
+      if (overlap.area < 0.065) continue;
+      if (!fragmentsInReference.includes(face) || overlap.fraction < 0.975 ||
+          !face.poly.every(point => pip(...point, candidate.points) || nearOutline(point, candidate.points, 0.02))) {
+        conflict = true;
+        break;
+      }
+      areas += overlap.area;
+      fragments.add(face);
+    }
+    if (conflict || fragments.size < 2 || areas > candidate.area * 0.65) continue;
+    const anchor = [...fragments].sort((a, b) => b.area - a.area)[0];
+    const { points, area, runs } = candidate;
+    const [cx, cy] = faceInteriorPoint(points);
+    const peri = points.reduce((sum, [x, y], i) => {
+      const [a, b] = points[(i + 1) % points.length];
+      return sum + Math.hypot(x - a, y - b);
+    }, 0);
+    const recovered = { ...anchor, poly: points, cx, cy, area, peri, recoveredOpen: runs };
+    faces = faces.filter(face => !fragments.has(face) || face === anchor).map(face => face === anchor ? recovered : face);
+  }
+  return faces === plan.faces ? plan : { ...plan, faces };
 }
 
 function perimeterSupport(points, segments, [left, bottom, right, top]) {
