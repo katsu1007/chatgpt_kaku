@@ -18,7 +18,7 @@ export const state = {
   route: { name: 'home' }
 };
 
-const SETTINGS0 = { theme: 'dark', ...DEFAULTS, overheadPct: 0, profitPct: 0, greeting: '' };
+const SETTINGS0 = { theme: 'light', ...DEFAULTS, overheadPct: 0, profitPct: 0, greeting: '' };
 
 /* 計算に渡す設定（掛け率・ロス率など） */
 export const opts = () => ({ ...DEFAULTS, ...pick(state.settings, Object.keys(DEFAULTS)) });
@@ -117,7 +117,7 @@ function paintSave() {
   if (!el) return;
   el.className = 'savestate ' + (kind === 'ok' ? '' : kind);
   const d = saveNow.at || new Date();
-  el.innerHTML = `<i></i>${kind === 'busy' ? '保存しています' : kind === 'bad' ? '保存できませんでした' : `保存しました ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`}`;
+  el.innerHTML = `<i aria-hidden="true"></i><span class="save-text">${kind === 'busy' ? '保存しています' : kind === 'bad' ? '保存できませんでした' : `保存しました ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`}</span>`;
   el.title = msg || '';
 }
 
@@ -136,7 +136,7 @@ export function applyTheme() {
   document.documentElement.dataset.theme = state.settings.theme === 'light' ? 'light' : 'dark';
   try { localStorage.setItem('kaku2-theme', document.documentElement.dataset.theme); } catch (e) { /* 表示の記憶だけなので、できなくても動く */ }
   const m = document.querySelector('meta[name="theme-color"]');
-  if (m) m.content = state.settings.theme === 'light' ? '#f3f4f6' : '#0c1016';
+  if (m) m.content = state.settings.theme === 'light' ? '#f5f4ef' : '#141b2c';
 }
 
 /* ---------- 画面の切り替え（#/ … のハッシュで） ---------- */
@@ -161,21 +161,30 @@ const NAV = [
   ['settings', '#/settings', 'gear', '設定']
 ];
 
+const fieldMark = '<span class="field-mark" aria-hidden="true"><i></i></span>';
+
 function shell() {
   const r = state.route.name === 'project' ? 'projects' : state.route.name;
+  const current = key => r === key ? ' aria-current="page"' : '';
   $('#side').innerHTML = `
-    <div class="brand"><div class="logo">K</div><div><b>KAKU</b><small>見積もりワークスペース</small></div></div>
-    ${NAV.map(([k, h, ic, t]) => `<a class="nav ${r === k ? 'on' : ''}" href="${h}">${icon(ic)}${t}</a>`).join('')}
-    <div class="sep"></div>
-    <div class="lab">前のKAKU</div>
-    <a class="nav" href="./old/index.html" title="照明・器具・3Dは新しい画面の「図面」に移りました。前の画面は、前に作った案件を見る時だけ使います">${icon('layers')}前の画面（見るだけ）</a>
-    <a class="nav ${r === 'help' ? 'on' : ''}" href="#/help">${icon('help')}使い方</a>
-    <div class="foot">KAKU ${APP_VERSION}（${APP_DATE}）</div>`;
-  $('#bottom').innerHTML = NAV.map(([k, h, ic, t]) => `<a class="${r === k ? 'on' : ''}" href="${h}">${icon(ic)}${t === '単価マスター' ? '単価' : t}</a>`).join('');
+    <a class="field-brand" href="#/" aria-label="KAKU FIELD ホーム">${fieldMark}<strong>FIELD</strong></a>
+    <nav class="field-nav" aria-label="メイン">${NAV.map(([k, h, ic, t]) =>
+      `<a class="nav ${r === k ? 'on' : ''}" href="${h}"${current(k)}>${icon(ic)}<span>${t}</span></a>`).join('')}</nav>
+    <div class="field-rail-end">
+      <a class="nav ${r === 'help' ? 'on' : ''}" href="#/help"${current('help')}>${icon('help')}使い方</a>
+      <a class="nav" href="./old/index.html">${icon('layers')}以前のKAKU</a>
+      <div class="foot">KAKU FIELD ${APP_VERSION}</div>
+    </div>`;
+  $('#bottom').innerHTML = NAV.map(([k, h, ic, t]) =>
+    `<a class="${r === k ? 'on' : ''}" href="${h}"${current(k)}><span class="field-tab-icon">${icon(ic)}</span><span>${t === '単価マスター' ? '単価' : t}</span></a>`).join('');
 }
 
 export function setTop(title, right = '') {
-  $('#top').innerHTML = `<h1>${esc(title)}</h1><span id="savestate" class="savestate"><i></i>保存しました</span>${right}
+  const top = $('#top');
+  top.classList.toggle('field-top-project', state.route.name === 'project');
+  top.classList.toggle('field-top-home', state.route.name === 'home');
+  top.innerHTML = `<a class="field-mobile-brand" href="#/" aria-label="KAKU FIELD ホーム">${fieldMark}<strong>FIELD</strong></a>
+    <h1>${esc(title)}</h1><span id="savestate" class="savestate" role="status"><i aria-hidden="true"></i><span class="save-text">保存しました</span></span>${right}
     <button class="iconbtn" id="themeBtn" aria-label="明るさの切り替え" title="暗い表示／明るい表示">${icon(state.settings.theme === 'light' ? 'moon' : 'sun')}</button>`;
   paintSave();
   $('#themeBtn').onclick = () => {

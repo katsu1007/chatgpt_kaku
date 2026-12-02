@@ -62,12 +62,12 @@ registerView('project', async (el, route) => {
   paintUndo();
 
   el.innerHTML = `
-    <div class="phead">
+    <div class="phead field-project-head">
       <button class="iconbtn" onclick="location.hash='#/projects'" aria-label="案件の一覧へ">${icon('back')}</button>
       <div class="t"><h2 data-out="pname">${esc(p.name || '名前のない案件')}</h2><div class="meta" data-out="pmeta"></div></div>
       <div class="grand"><div class="k">合計（税込）</div><div class="v money" data-out="grand"></div><div class="small muted" data-out="gross"></div></div>
     </div>
-    <nav class="steps" id="steps"></nav>
+    <nav class="steps" id="steps" aria-label="見積もりの工程"></nav>
     <div class="lead">${icon('info')}<span>${STEPS[step - 1].lead}</span></div>
     <div id="stepBody"></div>
     <div class="nextbar" id="nextbar"></div>`;
@@ -105,7 +105,7 @@ function refresh(p, step) {
   $('#steps').innerHTML = STEPS.map(s => {
     const done = stepDone(p, s.n);
     const err = s.n === 4 && p.lines.length && errs;
-    return `<a class="step ${s.n === step ? 'on' : ''} ${done ? 'done' : ''} ${err ? 'err' : ''}" href="#/p/${encodeURIComponent(p.id)}/${s.n}">
+    return `<a class="step ${s.n === step ? 'on' : ''} ${done ? 'done' : ''} ${err ? 'err' : ''}"${s.n === step ? ' aria-current="step"' : ''} href="#/p/${encodeURIComponent(p.id)}/${s.n}">
       <span class="n">${done ? icon('check') : err ? '!' : s.n}</span><span><b>${s.t}</b><small>${err ? `要確認 ${errs}` : s.s}</small></span></a>`;
   }).join('');
   $$('.step .n svg').forEach(s => { s.style.width = '16px'; s.style.height = '16px'; });
@@ -269,20 +269,24 @@ const drawingToolNames = new Map(DRAWING_TOOLS);
 
 function drawingCard(p, dwgFs) {
   const d = p.drawing;
-  if (!d || !d.plan) return `<div class="card" style="margin-bottom:14px"><div class="row"><div style="flex:1;min-width:220px"><h2>図面から部屋を作る</h2>
-      <div class="sub" style="margin:0">JWW・DXF・PDF の図面を読み込むと、部屋の区画が自動で見つかります。区画をタップして部屋にしてください。写真やスキャンしたPDFは、下に敷いて角をなぞって拾えます。</div></div>
-      <label class="btn primary" style="cursor:pointer">${icon('up')}図面を選ぶ<input type="file" id="dwgFile" accept="${DWG_ACCEPT}" hidden></label>
-      <button class="btn" data-act="sketch">${icon('grid')}寸法・なぞって間取りを作る</button></div>
-      <div class="small muted" style="margin-top:6px">図面ファイルが無い時は「寸法・なぞって間取りを作る」：四角の寸法・向きと長さ・PDFや写真の角をなぞって、間取りを作れます。</div>
-      <div class="small muted" id="dwgStatus" style="margin-top:8px"></div>${elecRow(p)}</div>`;
-  return `<div class="card" style="margin-bottom:14px">
-    <div class="row" style="margin-bottom:10px"><div style="flex:1;min-width:200px"><h2>${icon('layers').replace('<svg', '<svg style="width:18px;height:18px;vertical-align:-3px"')} ${esc(d.fileName || '図面')}</h2>
-      <div class="sub" style="margin:0">区画 ${d.plan.faces.length} 個${planCH(d.plan) ? `・図面の天井高 ${planCH(d.plan)}m` : ''}</div></div>
+  if (!d || !d.plan) return `<section class="card field-drawing-card field-drawing-empty">
+    <div class="field-import">
+      <span class="field-file-icon">${icon('layers')}</span>
+      <div><h2>図面を読み込む</h2>
+        <p>JWW・JWC・DXF・PDFに対応。写真やスキャンした図面は、角をなぞって拾えます。</p>
+        <div class="row"><label class="btn primary field-upload">${icon('up')}図面を選ぶ<input type="file" id="dwgFile" accept="${DWG_ACCEPT}"></label>
+        <button class="btn" data-act="sketch">${icon('grid')}間取りを作る</button></div>
       </div>
+    </div>
+    <div class="small muted" id="dwgStatus" role="status"></div>${elecRow(p)}</section>`;
+  return `<section class="card field-drawing-card">
+    <div class="field-drawing-file"><span class="field-file-icon">${icon('layers')}</span>
+      <div><h2>${esc(d.fileName || '図面')}</h2>
+      <p>区画 ${d.plan.faces.length} 個${planCH(d.plan) ? `・天井高 ${planCH(d.plan)}m` : ''}</p></div></div>
     <div id="dwgEdit" class="${dwgFs ? 'dwg-fs' : ''}"><div class="dwg-fs-head"><b class="small" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name || '図面')}</b><button class="btn sm" data-act="dwgFs">${icon('shrink')}全画面をやめる</button></div>
     <div id="dwgMode">
       <details class="dwg-tools">
-        <summary class="btn sm">図面ツール</summary>
+        <summary class="btn sm">${icon('grid')}図面ツール</summary>
         <div class="dwg-tool-list">
           ${DRAWING_TOOLS.filter(([key]) => key !== 'furniture' || d.v2?.faces?.length)
             .map(([key, label]) => `<button type="button" class="btn sm" data-mode="${key}">${label}</button>`).join('')}
@@ -305,7 +309,7 @@ function drawingCard(p, dwgFs) {
     <div id="dwgFix">${fixSummary(d)}</div>${elecRow(p)}
     <details class="more"><summary>区画の一覧から選ぶ（図面で押しにくい小さい区画など）</summary><div class="facelist" id="dwgFaces"></div></details>
     ${r2row(d)}
-    <div class="small muted" id="dwgStatus" style="margin-top:6px"></div></div>`;
+    <div class="small muted" id="dwgStatus" role="status"></div></section>`;
 }
 
 /* 新しい読み取りで分かったことの続き：つないだ文字・名前の提案・器具ではない物・表の設備機器 */
@@ -367,13 +371,14 @@ function titleRow(p) {
 function sheetRow(d) {
   const S = sheetsOf(d); if (!S.length) return '';
   const kindTag = x => x.kind === 'now' ? '今の図' : x.kind === 'plan' ? '改修' : x.kind === 'table' ? '表' : '';
-  return `<div style="margin-top:8px"><div class="small dwg-fs-hide" style="margin-bottom:4px"><b>この図面の中の図</b><span class="muted">（名前を押すとその図を大きく出します。印は使う図です）</span></div>
-    <div class="row dwg-sheets" style="gap:6px;flex-wrap:wrap">
-      <button class="btn sm" data-sheetzoom="" style="min-height:40px">全体</button>
-      ${S.map(x => `<span class="row" style="gap:0;border:1px solid ${x.use ? 'var(--accent)' : 'var(--line)'};border-radius:10px;overflow:hidden;background:${x.use ? 'rgba(255,138,61,.10)' : 'transparent'}">
-        <label style="display:flex;align-items:center;padding:0 8px;min-height:40px;cursor:pointer"><input type="checkbox" data-sheet="${x.key}" ${x.use ? 'checked' : ''} style="width:20px;height:20px" aria-label="${esc(x.title || `図 ${x.k + 1}`)}を使う"></label>
-        <button data-sheetzoom="${x.key}" style="border:0;background:none;color:${x.use ? 'var(--text)' : 'var(--faint)'};padding:0 10px 0 2px;min-height:40px;font-size:13px;cursor:pointer">${esc(x.title || `図 ${x.k + 1}`)}${kindTag(x) ? `<span style="opacity:.7">（${kindTag(x)}）</span>` : ''}</button></span>`).join('')}
+  return `<div class="field-sheet-picker"><div class="small dwg-fs-hide field-sheet-caption"><b>この図面の中の図</b> <span class="muted">チェックした図を拾いに使います</span></div>
+    <div class="row dwg-sheets">
+      <button class="btn sm" data-sheetzoom="">全体</button>
+      ${S.map(x => `<span class="field-sheet-option${x.use ? ' on' : ''}">
+        <label><input type="checkbox" data-sheet="${x.key}" ${x.use ? 'checked' : ''} aria-label="${esc(x.title || `図 ${x.k + 1}`)}を使う"></label>
+        <button data-sheetzoom="${x.key}">${esc(x.title || `図 ${x.k + 1}`)}${kindTag(x) ? `<span>（${kindTag(x)}）</span>` : ''}</button></span>`).join('')}
     </div></div>`;
+
 }
 function sheetNotes(d) {
   const S = sheetsOf(d); if (!S.length) return '';

@@ -82,20 +82,24 @@ registerView('home', async el => {
   ]).filter(x => x.t).sort((a, b) => b.t - a.t).slice(0, 7);
 
   el.innerHTML = `
-    <section class="field-hero">
+    <section class="field-hero" aria-labelledby="field-home-title">
       <div class="field-hero-copy">
-        <time>${new Date().toLocaleDateString('ja-JP', { month: 'long', day: 'numeric', weekday: 'short' })}</time>
-        <h2>見積ワークスペース</h2>
-        <p>${ps.length ? `進行中の見積 ${open.length}件${errs ? ` ・ 要確認 ${errs}か所` : ''}` : '図面や現場の寸法から、新しい見積もりを作成できます。'}</p>
-        <div class="row"><button class="btn primary big" id="newBtn">${icon('plus')}新しい見積もり</button>
-        <button class="btn field-secondary" id="aDwg">${icon('layers')}図面から拾う</button></div>
+        <h2 id="field-home-title">図面から見積もり</h2>
+        <p>JWW・DXF・PDFを読み込んで、数量を拾えます。</p>
+        <div class="field-home-actions">
+          <button class="btn primary big" id="aDwg">${icon('layers')}図面から拾う</button>
+          <button class="btn big field-secondary" id="newBtn">${icon('plus')}新しい見積もり</button>
+        </div>
       </div>
-      <div class="field-hero-side">
-        <span>最後に更新した案件</span>
-        <button class="field-recent" id="aLast" ${last ? '' : 'disabled'}>${icon('folder')}<strong>${last ? esc(last.name || '名前のない案件') : '案件はまだありません'}</strong>${icon('next')}</button>
-        <a href="#/master">単価マスターを開く ${icon('next')}</a>
+      <div class="field-hero-drawing" aria-hidden="true">
+        <div class="field-blueprint">
+          <i class="bp-rooms"></i><i class="bp-room"></i><i class="bp-door"></i>
+          <i class="bp-dim-x"></i><i class="bp-dim-y"></i>
+        </div>
       </div>
     </section>
+    ${last ? `<button class="field-recent" id="aLast">${icon('folder')}
+      <span><small>前回の案件を開く</small><strong>${esc(last.name || '名前のない案件')}</strong></span>${icon('next')}</button>` : ''}
     <div class="kpis">
       <button class="kpi link" data-kpi="open"><div class="k">見積中・提出済の合計</div><div class="v money">${yen(openSum)}</div><div class="s">税込・${open.length} 件 ・ 一覧を見る ›</div></button>
       <button class="kpi link" data-kpi="all"><div class="k">案件</div><div class="v num">${ps.length}<span class="small muted"> 件</span></div><div class="s">今月 ${thisMonth} 件 ・ 一覧を見る ›</div></button>
@@ -103,10 +107,10 @@ registerView('home', async el => {
       <button class="kpi link" data-kpi="err"><div class="k">確認が必要な所</div><div class="v num" style="color:${errs ? 'var(--bad)' : 'var(--ok)'}">${errs}</div><div class="s">${errs ? `${sums.filter(x => x.errors).length} 件の案件 ・ 見る ›` : '問題ありません'}</div></button>
     </div>
     <div class="homegrid">
-      <div class="card" style="padding:16px 8px 6px">
-        <div class="row" style="padding:0 10px 6px"><div><h2>最近の案件</h2><div class="sub" style="margin:0">タップすると開きます</div></div><span class="spacer"></span><a class="btn sm" href="#/projects">すべて見る</a></div>
-        ${ps.length ? table(ps.slice(0, 8)) : `<div class="empty"><b>まだ案件がありません</b>「新しい見積もり」から始めましょう。<br><br><button class="btn" id="sampleBtn">見本の案件で試してみる</button></div>`}
-      </div>
+      <section class="card field-home-projects">
+        <div class="field-section-head"><h2>最近の案件</h2><a class="btn sm ghost" href="#/projects">案件一覧 ${icon('next')}</a></div>
+        ${ps.length ? table(ps.slice(0, 8)) : `<div class="empty field-home-empty"><b>案件はまだありません</b><button class="btn sm" id="sampleBtn">見本の案件で試す</button></div>`}
+      </section>
       <div class="card">
         <h2>最近の動き</h2><div class="sub">更新と見積書の発行</div>
         <div class="feed">${feed.length ? feed.map(f => `<div><time>${when(f.t)}</time><span>${esc(f.txt)}</span></div>`).join('') : '<span class="muted small">まだありません</span>'}</div>
@@ -152,13 +156,13 @@ registerView('projects', async el => {
     bindOpen($('#plist'));
   };
   el.innerHTML = `
-    <div class="row" style="margin-bottom:14px">
-      <div class="unitwrap" style="flex:1;min-width:220px"><input class="in" id="q" type="search" placeholder="案件名・お客様・住所・番号で探す" value="${esc(st.q)}" enterkeyhint="search"><span>${icon('search')}</span></div>
-      <select class="in" id="fs" style="width:auto"><option value="all">すべての状態</option><option value="open" ${st.status === 'open' ? 'selected' : ''}>見積中・提出済</option>${Object.entries(STATUS).map(([k, [l]]) => `<option value="${k}" ${st.status === k ? 'selected' : ''}>${l}</option>`).join('')}<option value="err" ${st.status === 'err' ? 'selected' : ''}>確認が必要な案件</option></select>
-      <select class="in" id="so" style="width:auto"><option value="new">更新が新しい順</option><option value="old" ${st.sort === 'old' ? 'selected' : ''}>更新が古い順</option><option value="name" ${st.sort === 'name' ? 'selected' : ''}>案件名の順</option><option value="amt" ${st.sort === 'amt' ? 'selected' : ''}>金額が高い順</option><option value="gross" ${st.sort === 'gross' ? 'selected' : ''}>粗利率が低い順</option></select>
+    <div class="row field-project-filter">
+      <div class="unitwrap" style="flex:1;min-width:220px"><input class="in" id="q" type="search" aria-label="案件を検索" placeholder="案件名・お客様・住所・番号で探す" value="${esc(st.q)}" enterkeyhint="search"><span>${icon('search')}</span></div>
+      <select class="in" id="fs" aria-label="案件の状態" style="width:auto"><option value="all">すべての状態</option><option value="open" ${st.status === 'open' ? 'selected' : ''}>見積中・提出済</option>${Object.entries(STATUS).map(([k, [l]]) => `<option value="${k}" ${st.status === k ? 'selected' : ''}>${l}</option>`).join('')}<option value="err" ${st.status === 'err' ? 'selected' : ''}>確認が必要な案件</option></select>
+      <select class="in" id="so" aria-label="案件の並び順" style="width:auto"><option value="new">更新が新しい順</option><option value="old" ${st.sort === 'old' ? 'selected' : ''}>更新が古い順</option><option value="name" ${st.sort === 'name' ? 'selected' : ''}>案件名の順</option><option value="amt" ${st.sort === 'amt' ? 'selected' : ''}>金額が高い順</option><option value="gross" ${st.sort === 'gross' ? 'selected' : ''}>粗利率が低い順</option></select>
       <button class="btn primary" id="newBtn">${icon('plus')}新しい見積もり</button>
     </div>
-    <div class="card" style="padding:8px" id="plist"></div>`;
+    <div class="card field-project-list" id="plist"></div>`;
   $('#q').oninput = e => { st.q = e.target.value; draw(); };
   $('#fs').onchange = e => { st.status = e.target.value; draw(); };
   $('#so').onchange = e => { st.sort = e.target.value; draw(); };
