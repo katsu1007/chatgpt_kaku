@@ -11,6 +11,7 @@ import { groupRoles, ROLE } from './reader2/lines.js';
 import { roomEvidenceInSheet } from './reader2/sheets.js';
 import { classifyRoomLines } from './reader2/room-lines.js';
 import { roomFromThresholds } from './reader2/room-boundaries.js';
+import { addFixtureFloorZones } from './reader2/fixture-floors.js';
 import { measuredWallLength, verifyWallOpenings, wallLineKey } from './reader2/wall-openings.js';
 import { modelFor, normalizeText } from './reader2/text.js';
 import { SYS, MANY, sysOptions, rebuild, PIPE_LOSS } from './piping.js';
@@ -223,7 +224,7 @@ function displayedZones(room, drawing) {
   const geo = groupGeom(faces);
   const runs = roomOpeningCandidates(room.faces, drawing.plan, drawing.open);
   return { ...room, takeoffZones: faces.map((face, i) => ({ id: face.i, no: face.no, area: face.area,
-    perim: geo.walls[i], h: room.h, openRuns: runs.filter(run => run.faceId === face.i) })) };
+    perim: geo.walls[i], h: room.h, floorOnly: !!face.floorOnly, openRuns: runs.filter(run => run.faceId === face.i) })) };
 }
 
 function roomCard(r, i, p) {
@@ -539,7 +540,7 @@ export function wallRooms(p, w) {
   const edgeD = (q, P) => { let m = 1e9; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy, t = L2 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / L2)) : 0; m = Math.min(m, Math.hypot(a[0] + t * dx - q[0], a[1] + t * dy - q[1])); } return m; };
   return p.rooms.filter(r => r.src === 'plan').map(r => {
     const F = (r.faces || []).map(i => plan.faces.find(f => f.i === i)).filter(Boolean);
-    const hit = pts.filter(q => F.some(f => edgeD(q, f.poly) < 0.06)).length;
+    const hit = pts.filter(q => F.some(f => !f.floorOnly && edgeD(q, f.poly) < 0.06)).length;
     return { r, k: hit / pts.length };
   }).filter(x => x.k >= 0.5).sort((a, b) => b.k - a.k).map(x => x.r);
 }
@@ -782,11 +783,12 @@ function stepRooms(ctx) {
   /* 区画のまとまりの広さ・周り。まとまりの中の穴（机などで切れてどの区画にも入らなかった所）も床の広さに足す（drawing.js の roomHoles） */
   const geoOf = (ids) => { const plan = p.drawing.plan, S = new Set(ids), F = ids.map(i => plan.faces.find(f => f.i === i)).filter(Boolean), g = groupGeom(F);
     let h = { area: 0, runs: [] }; try {
-      // Once the CAD-backed outline fixes a coarse area, keep its measured
-      // bounds when counting the selected floor.
-      if (!F.some(face => face.areaFromOutline) && (F.length !== 1 || !F[0].recoveredOpen)) {
-        const others = plan.faces.filter(f => !S.has(f.i)).concat(F.flatMap(f => f.excludedStairs || []));
-        h = roomHoles(F, others, plan.segs || [], fxList());
+      // Count verified equipment footprints once and preserve confirmed floor outlines.
+      const roomFaces = F.filter(face => !face.floorOnly);
+      if (roomFaces.length && !roomFaces.some(face => face.areaFromOutline) &&
+          (roomFaces.length !== 1 || !roomFaces[0].recoveredOpen)) {
+        const others = plan.faces.filter(f => !S.has(f.i) || f.floorOnly).concat(roomFaces.flatMap(f => f.excludedStairs || []));
+        h = roomHoles(roomFaces, others, plan.segs || [], fxList());
       }
     } catch (e) { console.warn('穴を数えられませんでした', e); }
     return { area: Math.round((g.area + h.area) * 100) / 100, perim: g.perim, walls: g.walls, holes: h.area > 0 ? { area: h.area, cs: h.cs, runs: h.runs } : null }; };
@@ -810,6 +812,7 @@ function stepRooms(ctx) {
     const { accepted, ...openings } = wallOpeningsOf(d, faces.map(face => face.i));
     return { ...openings, takeoffZones: faces.map((face, index) => ({
       id: face.i, no: face.no, area: face.area, perim: geo.walls[index], h: Number(face.ch) || 0,
+      ...(face.floorOnly ? { floorOnly: true } : {}),
       openRuns: accepted.filter(run => run.faceId === face.i).map(({ ty, len }) => ({ ty, len }))
     })) };
   };
@@ -1263,7 +1266,7 @@ function stepRooms(ctx) {
     const bounds = sheetMarks(d), dimensions = dimensionMarks();
     const owners = owner(), occupied = new Set([...owners.keys(), ...sel]);
     const scopeById = new Map(d.plan.faces.map(face => [face.i, roomRegistrationSheet(face, sheets)]));
-    const candidates = d.plan.faces.filter(face => !face.hand &&
+    const candidates = d.plan.faces.filter(face => !face.hand && !face.floorOnly &&
       (face.faceReview || face.autoRoomName || (face.officeRecovered && !face.officeBoundaryLabels?.length)) &&
       !dimensions[face.i] && !d.analysis?.marks?.[face.i] && !d.faceOff?.[face.i] && d.faceJoin?.[face.i] == null &&
       scopeById.get(face.i));
@@ -1497,6 +1500,15 @@ function stepRooms(ctx) {
       if (oldFaces?.length) alternate.faces = correctSupportedFloorAreas({ ...before, faces: oldFaces },
         alternate.analysis, d.src2.texts || [], protectedIds).faces;
       d.floorAreaRepair = 1;
+      if (d.plan !== before || alternate?.faces !== oldFaces) { touch(p); rebaseUndo(p); }
+    }
+    if (d?.plan && d.src2 && d.fixtures?.length && d.fixtureFloorRepair !== 1) {
+      const before = d.plan, alternate = d.reader === 'v2' ? d.v1 : d.v2;
+      const oldFaces = alternate?.faces;
+      d.plan = addFixtureFloorZones(before, d.analysis, d.fixtures, oldFaces);
+      if (oldFaces?.length) alternate.faces = addFixtureFloorZones({ ...before, faces: oldFaces },
+        alternate.analysis, d.fixtures, d.plan.faces).faces;
+      d.fixtureFloorRepair = 1;
       if (d.plan !== before || alternate?.faces !== oldFaces) { touch(p); rebaseUndo(p); }
     }
     autoReviewFloors(d);
@@ -2197,7 +2209,7 @@ function stepRooms(ctx) {
         return;
       }
       if (a === 'selClear') { sel.clear(); paintSel(); return; }
-      if (a === 'lMakeAll') { const own = owner(), mk = faceMarks() || {}; p.drawing.plan.faces.forEach(f => { if (!own.has(f.i) && !mk[f.i]) sel.add(f.i); }); return makeRooms(true); }
+      if (a === 'lMakeAll') { const own = owner(), mk = faceMarks() || {}; p.drawing.plan.faces.forEach(f => { if (!f.floorOnly && !own.has(f.i) && !mk[f.i]) sel.add(f.i); }); return makeRooms(true); }
       if (a === 'selSame') {
         /* 選んだ区画と同じ大きさ（面積も周りの長さも 2% 以内か 0.02 以内）の、まだ部屋にしていない区画を足す。トイレのブースなどをまとめて選ぶ */
         const own = owner(), F = p.drawing.plan.faces, boundary = sheetMarks(p.drawing), base = [...sel].map(i => F.find(f => f.i === i)).filter(Boolean);

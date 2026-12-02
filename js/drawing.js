@@ -98,7 +98,7 @@ export function groupGeom(faces) {
   const r2 = v => Math.round((+v || 0) * 100 + 1e-8) / 100;
   const area = faces.reduce((sum, face) => sum + (Number(face.area) || 0), 0);
   const ccw = P => { let a = 0; for (let k = 0; k < P.length; k++) { const p = P[k], q = P[(k + 1) % P.length]; a += p[0] * q[1] - q[0] * p[1]; } return a < 0 ? P.slice().reverse() : P; };
-  const E = faces.map(f => { const P = ccw(f.poly); return P.map((p, k) => [p, P[(k + 1) % P.length]]); });
+  const E = faces.map(f => { const P = f.floorOnly ? [] : ccw(f.poly); return P.map((p, k) => [p, P[(k + 1) % P.length]]); });
   const shared = faces.map(() => 0);
   for (let a = 0; a < E.length; a++) for (let b = a + 1; b < E.length; b++) E[a].forEach(([p, q]) => E[b].forEach(([u, v]) => {
     const dx = q[0] - p[0], dy = q[1] - p[1], L = Math.hypot(dx, dy); if (L < 1e-6) return;

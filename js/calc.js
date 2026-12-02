@@ -94,12 +94,14 @@ export function roomGeom(room, opt = DEFAULTS) {
     : perim * h;
   const wall1 = Math.max(0, gross - openings);
   const base1 = Math.max(0, perim - (runs ? runW : doors * o.doorW));
+  const fixtureFloor = room.floorOnly ? area : room.shape === 'free' && Array.isArray(room.takeoffZones)
+    ? room.takeoffZones.reduce((sum, zone) => sum + (zone.floorOnly ? Math.max(0, num(zone.area)) : 0), 0) : 0;
   const heights = useZoneHeights ? [...new Set(zones.map(zoneHeight))] : null;
   return {
     qty, h: heights?.length === 1 ? heights[0] : h,
     ...(heights ? { heights, standardZoneHeight: zones.some(zone => !(num(zone.h) > 0)) } : {}),
     floor: round3(area * qty),
-    ceil: round3(area * qty),
+    ceil: round3(Math.max(0, area - fixtureFloor) * qty),
     perim: round3(perim * qty),
     wall: round3(wall1 * qty),
     base: round3(base1 * qty),
@@ -115,7 +117,7 @@ export function zoneSurfaceRows(room, opt) {
   const total = roomGeom(room, opt);
   if (zones.length === 1) return [{ no: zones[0].no, ...total }];
   const rows = zones.map(zone => ({ no: zone.no, ...roomGeom({
-    shape: 'free', area: zone.area, perim: zone.perim, h: num(room.h) > 0 ? room.h : zone.h,
+    shape: 'free', area: zone.area, perim: zone.perim, h: num(room.h) > 0 ? room.h : zone.h, floorOnly: zone.floorOnly,
     qty: room.qty, openRuns: zone.openRuns, openOff: room.openOff, doorlessOpenOff: room.doorlessOpenOff
   }, opt) }));
   const surfaced = ['floor', 'wall', 'ceil'];
