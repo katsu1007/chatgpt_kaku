@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { addRoomOutlines, checkDxfLines, compareFloorReadings, graphRoomAt, linesInSheet, repairOfficeFaces, straightenDoorThresholds, withoutContainedFurniture } from '../js/geometry-check.js';
+import { addRoomOutlines, checkDxfLines, compareFloorReadings, confirmedRoomName, graphRoomAt, linesInSheet, repairOfficeFaces, roomLabelsForRegistration, straightenDoorThresholds, withoutContainedFurniture } from '../js/geometry-check.js';
 import { dxf, jww } from '../js/cad.js';
 import { faceInteriorPoint } from '../js/drawing.js';
 import { pip } from '../js/lighting.js';
@@ -179,6 +179,18 @@ test('large JWW exports retain the later class references and the room boundary 
     assert.equal(file.items[0].x2 * file.scale[0] / 1000, 2);
     assert.deepEqual(file.items.slice(-texts.length).map(t => [t.t, t.s]), texts.map(t => ['moji', t.s]));
   }
+});
+
+test('automatic room registration needs both readers, a room label, and wall support', () => {
+  const face = { i: 1, area: 12, poly: [[0,0],[4,0],[4,3],[0,3]] };
+  const same = { ...face, i: 2, poly: [[0.02,0],[4,0],[4,3],[0.02,3]] };
+  const partial = { ...same, poly: [[0,0],[4,0],[4,3],[2,3],[2,2],[0,2]] };
+  const segs = face.poly.map((p, i) => [...p, ...face.poly[(i + 1) % face.poly.length]]);
+  const labels = roomLabelsForRegistration([{ t: '会議室', x: 2, y: 1 }, { t: '受付カウンター', x: 3, y: 1 }]);
+  assert.equal(confirmedRoomName(face, same, segs, labels), '会議室');
+  assert.equal(confirmedRoomName(face, partial, segs, labels), '');
+  assert.equal(confirmedRoomName(face, same, segs.slice(0, 3), labels), '');
+  assert.equal(confirmedRoomName(face, same, segs, []), '');
 });
 
 test('the label anchor of a concave zone falls inside the selectable polygon', () => {

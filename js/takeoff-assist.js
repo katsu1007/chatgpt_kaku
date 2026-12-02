@@ -94,6 +94,26 @@ function overlapBoxArea(a, b) {
     Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
 }
 
+export function roomRegistrationSheetGroups(sheets) {
+  const groups = new Map();
+  for (const sheet of sheets) {
+    if (sheet.kind === 'table') continue;
+    const title = String(sheet.sourceTitle ?? sheet.title ?? '').normalize('NFKC').replace(/\s+/g, '');
+    const floor = title.match(/(?:地下|地上)?\d+階/)?.[0] || '';
+    const key = sheet.alt ? `alternative:${floor}` : title ? `title:${title}` : `sheet:${sheet.key}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(sheet.key);
+  }
+  return [...groups.values()];
+}
+
+export function roomRegistrationSheet(face, sheets) {
+  if (!face.poly?.length) return null;
+  const bounds = polygonBounds(face.poly);
+  const matches = sheets.filter(sheet => containsBox(sheet.box, bounds));
+  return matches.length === 1 && matches[0].kind !== 'table' ? matches[0] : null;
+}
+
 export function multiSheetFaceMarks(faces, sheets) {
   const valid = sheets.filter(sheet => sheet.box?.length === 4 && sheet.box.every(Number.isFinite));
   const plans = valid.filter(sheet => sheet.kind !== 'table');

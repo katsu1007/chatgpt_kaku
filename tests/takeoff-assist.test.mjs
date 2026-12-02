@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { roomGeom } from '../js/calc.js';
-import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint } from '../js/takeoff-assist.js';
+import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint, roomRegistrationSheet, roomRegistrationSheetGroups } from '../js/takeoff-assist.js';
 
 test('room rescue accepts connected sides and leaves gaps and wall taps unresolved', () => {
   const sides = [[0, 0, 2, 0], [2.02, 0, 4, 0], [4, 0, 4, 3], [4, 3, 0, 3], [0, 3, 0, 0]];
@@ -66,6 +66,21 @@ test('a slightly misplaced sheet boundary leaves a room selectable for review', 
   const marks = multiSheetFaceMarks([face], [{ box: [0,0,10,10], use: true }, { box: [10,0,20,10], use: false }]);
   assert.equal(marks[16].type, 'sheet-overlap');
   assert.equal(marks[16].s, 'hold');
+});
+
+test('room registration groups alternate drawings and keeps separate floors and tables apart', () => {
+  const sheets = [
+    { key: 'a', title: '1階ロビー（1つ目）', sourceTitle: '1階ロビー', box: [0,0,10,10] },
+    { key: 'b', title: '1階ロビー（2つ目）', sourceTitle: '１階ロビー', box: [10,0,20,10] },
+    { key: 'c', title: '2階ロビー', box: [20,0,30,10] },
+    { key: 'd', title: 'プラン③', alt: true, box: [0,11,10,20] },
+    { key: 'e', title: 'プラン⑤', alt: true, box: [10,11,20,20] },
+    { key: 'f', title: '仕上表', kind: 'table', box: [20,11,30,20] }
+  ];
+  assert.deepEqual(roomRegistrationSheetGroups(sheets), [['a', 'b'], ['c'], ['d', 'e']]);
+  assert.equal(roomRegistrationSheet({ poly: [[11,1],[12,1],[12,2],[11,2]] }, sheets), sheets[1]);
+  assert.equal(roomRegistrationSheet({ poly: [[9,1],[11,1],[11,2],[9,2]] }, sheets), null);
+  assert.equal(roomRegistrationSheet({ poly: [[22,12],[23,12],[23,13],[22,13]] }, sheets), null);
 });
 
 test('a verified vertical dimension excludes a strip while keeping a named room', () => {

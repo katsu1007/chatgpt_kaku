@@ -219,7 +219,7 @@ registerView('help', async el => {
       <div class="row"><button class="btn sm" data-lic="./vendor/pdfjs/LICENSE" data-lic-name="PDF.js（PDF を読む。Apache License 2.0）">PDF.js</button><button class="btn sm" data-lic="./vendor/three/LICENSE" data-lic-name="three.js（3D の表示。MIT License）">three.js</button></div></div>
     <div class="card"><h2>よくある質問</h2>
       <p><b>PDFにするには？</b><br><span class="muted">見積書を出すと印刷の画面が出ます。iPhone は印刷の画面で共有ボタン →「ファイルに保存」。パソコンは送信先を「PDFに保存」にしてください。</span></p>
-      <p><b>図面を読み込むには？</b><br><span class="muted">案件の「②部屋」で「図面を選ぶ」を押して、JWW・DXF・PDFを選んでください。区画をタップして「1部屋にする」で部屋になります。図面の上の「器具を直す」「壁の解体」「カッター」「照明・配線」「測る」で拾い、「3Dで見る」で確かめられます。</span></p>
+      <p><b>図面を読み込むには？</b><br><span class="muted">案件の「②部屋」で「図面を選ぶ」を押して、JWW・JWC・DXF・PDFを選びます。新しい案件にJWW・JWC・DXFを読み込むと、根拠がそろった部屋を自動で登録します。同じ階の別案が並んでいるときは、使う図を選びます。手で部屋を足すときは区画を選んで「部屋にする」を押します。図面ツールで器具や壁を拾い、「3Dで見る」で確認できます。</span></p>
       <p><b>間違えて消した・変えた時は？</b><br><span class="muted">案件を開いている時、画面の上の矢印（↶）で1つ前に戻せます。部屋・仕上げ・工事の行・図面に置いた物のどれでも戻せます。戻しすぎた時は右向きの矢印（↷）でやり直せます。戻せるのはアプリを開いている間だけで、閉じると控えは消えます。</span></p>
       <p><b>工事の入れ忘れを見つけるには？</b><br><span class="muted">「④確認」の「入れ忘れのチェック」に、解体があるのに処分が無い・図面に器具があるのに見積もりに無い・天井高を入れていない、などが出ます。金額は変わりません。その案件で要らない物は「要らない」で一覧から外せます。</span></p>
       <p><b>数量がどこから出たか見るには？</b><br><span class="muted">「③工事」の行の「数量の根拠・確認」を押すと、部屋ごとの内訳とロスの足し方が出ます。確かめたら「確認済みにする」で印を付けられます。印を付けた後で数量か単価が変わると、「確認の後で変わりました」と出ます。</span></p>

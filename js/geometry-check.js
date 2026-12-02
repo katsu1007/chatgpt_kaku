@@ -404,6 +404,24 @@ function combinedOutline(graph, cells) {
 const FLOOR_ROOM_NAME = /^(?:受付(?:室|スペース)?|待合(?:室|スペース)?|ロビー|事務(?:所|室|スペース))$/;
 const floorReadingLabel = ({ t }) => FLOOR_ROOM_NAME.test(t.normalize('NFKC').trim());
 
+export function roomLabelsForRegistration(texts) {
+  return joinTexts(texts).texts.map(label => ({ ...label, t: label.t.normalize('NFKC').trim() })).filter(({ t }) =>
+    FLOOR_ROOM_NAME.test(t) || /^(?:大会議室|小会議室|会議室|応接室|休憩室|更衣室|給湯室|食堂|倉庫|作業室|書庫|玄関|廊下|(?:男女|男子|女子|多目的)?(?:トイレ|便所))$/.test(t));
+}
+
+export function confirmedRoomName(original, alternate, segments, labels) {
+  if (!original?.poly?.length || !alternate?.poly?.length || original.hand || alternate.hand ||
+      !Number.isFinite(original.area) || !Number.isFinite(alternate.area) || original.area < 2 || original.area > 160) return '';
+  const box = faceBounds(original.poly), otherBox = faceBounds(alternate.poly);
+  if (Math.min(box[2] - box[0], box[3] - box[1]) < 0.85 || box.some((value, i) => Math.abs(value - otherBox[i]) > 0.14)) return '';
+  const area = Math.abs(signedArea(original.poly));
+  if (Math.abs(original.area - area) > Math.max(0.12, area * 0.04) || Math.abs(original.area - alternate.area) > area * 0.035) return '';
+  const names = new Set(labels.filter(label => insideFace(original, label) && insideFace(alternate, label)).map(label => label.t));
+  if (names.size !== 1 || overlapCoverage(original.poly, box, alternate.poly).fraction < 0.97 ||
+      overlapCoverage(alternate.poly, otherBox, original.poly).fraction < 0.97 || perimeterSupport(original.poly, segments, box) < 0.9) return '';
+  return names.values().next().value;
+}
+
 export function floorReadingFaces(faces, texts) {
   const labels = joinTexts(texts).texts.filter(floorReadingLabel);
   return faces.filter(face => !face.hand && !face.recoveredOpen && face.poly?.length >= 3 &&
