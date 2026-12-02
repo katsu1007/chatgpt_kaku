@@ -331,3 +331,24 @@ test('an enclosed door-adjacent zone is promoted only within the corresponding p
   assert.equal(recoverAdjacentDoorZones(result, [sheet], [], [leaf]), result);
   assert.equal(recoverAdjacentDoorZones(plan, [sheet, { box: [-1,3.1,6,6], kind: 'table' }], [], [leaf]), plan);
 });
+
+test('an overstated CAD floor count uses the closed outline when the walls support it', async () => {
+  const { correctSupportedFloorAreas } = await import('../js/geometry-check.js');
+  const face = { i: 1, area: 11, peri: 12, poly: [[0,0], [4,0], [4,2], [0,2]] };
+  const plan = { faces: [face], segs: [[0,0,4,0], [4,0,4,2], [4,2,0,2], [0,2,0,0]] };
+  const read = (input = plan, analysis = {}, texts = [], protect = []) =>
+    correctSupportedFloorAreas(input, analysis, texts, new Set(protect));
+  const result = read();
+  assert.equal(result.faces[0].area, 8);
+  assert.equal(result.faces[0].areaFromOutline, true);
+  assert.equal(result.faces[0].peri, 12);
+  assert.equal(result.faces[0].poly, face.poly);
+  assert.equal(read(result), result);
+  assert.equal(read(plan, {}, [], [1]), plan);
+  assert.equal(read(plan, { marks: { 1: { type: 'frame' } } }), plan);
+  assert.equal(read(plan, { sheets: [{ box: [-1,-1,2,3] }, { box: [2,-1,5,3] }] }), plan);
+  const noWall = { ...plan, segs: [[0,-0.2,0,0.3], [4,-0.2,4,0.3], ...plan.segs.slice(1)] };
+  assert.equal(read(noWall), noWall);
+  const dimension = { ...noWall, segs: [...noWall.segs, plan.segs[0]] };
+  assert.equal(read(dimension, {}, [{ t: '4000', x: 2, y: 0.1 }]), dimension);
+});

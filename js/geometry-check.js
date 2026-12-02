@@ -1,5 +1,5 @@
 import { buildPlanarGraph } from '../original/planar-geometry.js';
-import { dimensionBands } from './reader2/dimensions.js';
+import { dimensionBands, verifiedDimensionLines } from './reader2/dimensions.js';
 import { linesInSheet, roomEvidenceInSheet } from './reader2/sheets.js';
 import { classifyRoomLines } from './reader2/room-lines.js';
 import { cutDoorSweeps, cutShaftAtWall, outlineOfCells, roomFromThresholds } from './reader2/room-boundaries.js';
@@ -419,13 +419,17 @@ export function recoverAdjacentDoorZones(plan, sheets, texts, doors, reserved = 
   return added.length ? { ...plan, faces: [...plan.faces, ...added] } : plan;
 }
 
-function perimeterSupport(points, segments, [left, bottom, right, top]) {
-  const tolerance = 0.08;
+function perimeterSupport(points, segments, [left, bottom, right, top], precise = false) {
+  const tolerance = precise ? 0.055 : 0.08;
+  const endTolerance = precise ? 0.025 : tolerance;
+  const angleTolerance = precise ? 0.035 : 0.18;
+  const minimum = precise ? 0.08 : 0.2;
+  const step = precise ? 0.05 : 0.2;
   const lines = segments.flatMap(([x, y, a, b]) => {
     if (Math.max(x, a) < left - tolerance || Math.min(x, a) > right + tolerance ||
         Math.max(y, b) < bottom - tolerance || Math.min(y, b) > top + tolerance) return [];
     const length = Math.hypot(a - x, b - y);
-    return length >= 0.2 ? [{ x, y, length, ux: (a - x) / length, uy: (b - y) / length }] : [];
+    return length >= minimum ? [{ x, y, length, ux: (a - x) / length, uy: (b - y) / length }] : [];
   });
   let supported = 0, total = 0;
   for (let i = 0; i < points.length; i++) {
@@ -433,14 +437,14 @@ function perimeterSupport(points, segments, [left, bottom, right, top]) {
     const length = Math.hypot(a - x, b - y);
     if (!length) continue;
     const ux = (a - x) / length, uy = (b - y) / length;
-    const n = Math.ceil(length / 0.2), span = length / n;
+    const n = Math.ceil(length / step), span = length / n;
     total += length;
     for (let j = 0; j < n; j++) {
       const px = x + ux * (j + 0.5) * span, py = y + uy * (j + 0.5) * span;
       if (lines.some(line => {
-        if (Math.abs(line.ux * uy - line.uy * ux) > 0.18) return false;
+        if (Math.abs(line.ux * uy - line.uy * ux) > angleTolerance) return false;
         const dx = px - line.x, dy = py - line.y, along = dx * line.ux + dy * line.uy;
-        return along >= -tolerance && along <= line.length + tolerance &&
+        return along >= -endTolerance && along <= line.length + endTolerance &&
           Math.abs(dx * line.uy - dy * line.ux) <= tolerance;
       })) supported += span;
     }
@@ -450,6 +454,41 @@ function perimeterSupport(points, segments, [left, bottom, right, top]) {
 
 const withinSheet = (inner, outer) => inner[0] > outer[0] && inner[1] > outer[1] &&
   inner[2] < outer[2] && inner[3] < outer[3];
+
+export function correctSupportedFloorAreas(plan, analysis, texts, protectedIds) {
+  if (!plan.segs?.length) return plan;
+  const sheets = analysis?.sheets || [];
+  const lineKey = ([x, y, a, b]) => x < a || (x === a && y <= b)
+    ? [x, y, a, b].join(',') : [a, b, x, y].join(',');
+  const evidence = new Map();
+  let changed = false;
+  const faces = plan.faces.map(face => {
+    if (face.hand || face.recoveredOpen || face.faceReview || face.officeRecovered || face.autoRoomName ||
+        face.officeFrame || protectedIds.has(face.i) || analysis?.marks?.[face.i] ||
+        !(face.area >= 2 && face.area <= 180) || !face.poly?.length || face.poly.length > 120) return face;
+    const area = Math.abs(signedArea(face.poly));
+    if (area < face.area * 0.65 || face.area - area < Math.max(0.5, face.area * 0.15)) return face;
+    const bounds = faceBounds(face.poly);
+    const scopes = sheets.filter(sheet => withinSheet(bounds, sheet.box));
+    if ((sheets.length > 0 && scopes.length !== 1) || scopes[0]?.kind === 'table') return face;
+    const sheet = scopes[0];
+    if (!evidence.has(sheet)) {
+      const input = sheet ? roomEvidenceInSheet(sheet, sheets, plan.segs, texts, []) : { lines: plan.segs, texts };
+      const dimension = new Set(verifiedDimensionLines(input.lines, input.texts).map(lineKey));
+      evidence.set(sheet, input.lines.filter(line => !dimension.has(lineKey(line))));
+    }
+    const outline = face.poly.map(([x1, y1], i) => {
+      const [x2, y2] = face.poly[(i + 1) % face.poly.length];
+      return { x1, y1, x2, y2 };
+    });
+    const graph = buildPlanarGraph(outline);
+    if (graph.faces.length !== 1 || graph.faces[0].points.length !== outline.length ||
+        perimeterSupport(face.poly, evidence.get(sheet), bounds, true) < 0.9) return face;
+    changed = true;
+    return { ...face, area, areaFromOutline: true };
+  });
+  return changed ? { ...plan, faces } : plan;
+}
 
 function sameFloorOfficeCandidates(candidates, sheets, office) {
   const floor = sheet => {

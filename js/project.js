@@ -1,4 +1,4 @@
-import { addRoomOutlines, checkDxfLines, compareFloorReadings, confirmedRoomName, detailGroups, floorReadingFaces, graphRoomAt, linesInSheet, recoverAdjacentDoorZones, recoverMissingDoorRooms, repairImportedFaces, repairOfficeFaces, roomLabelsForRegistration, straightenDoorThresholds, trimImportedDoorSweeps, withoutContainedFurniture } from './geometry-check.js';
+import { addRoomOutlines, checkDxfLines, compareFloorReadings, confirmedRoomName, correctSupportedFloorAreas, detailGroups, floorReadingFaces, graphRoomAt, linesInSheet, recoverAdjacentDoorZones, recoverMissingDoorRooms, repairImportedFaces, repairOfficeFaces, roomLabelsForRegistration, straightenDoorThresholds, trimImportedDoorSweeps, withoutContainedFurniture } from './geometry-check.js';
 import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet, showTakeoffTrace } from './field-tools.js';
 import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint, roomRegistrationSheet, roomRegistrationSheetGroups, verifiedDimensionLines } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
@@ -782,7 +782,9 @@ function stepRooms(ctx) {
   /* 区画のまとまりの広さ・周り。まとまりの中の穴（机などで切れてどの区画にも入らなかった所）も床の広さに足す（drawing.js の roomHoles） */
   const geoOf = (ids) => { const plan = p.drawing.plan, S = new Set(ids), F = ids.map(i => plan.faces.find(f => f.i === i)).filter(Boolean), g = groupGeom(F);
     let h = { area: 0, runs: [] }; try {
-      if (F.length !== 1 || !F[0].recoveredOpen) {
+      // Once the CAD-backed outline fixes a coarse area, keep its measured
+      // bounds when counting the selected floor.
+      if (!F.some(face => face.areaFromOutline) && (F.length !== 1 || !F[0].recoveredOpen)) {
         const others = plan.faces.filter(f => !S.has(f.i)).concat(F.flatMap(f => f.excludedStairs || []));
         h = roomHoles(F, others, plan.segs || [], fxList());
       }
@@ -1486,6 +1488,16 @@ function stepRooms(ctx) {
         protectedDrawingFaces(d), d.open, d.fixtures);
       plan.furnitureChecked = d.reader || 'original';
       if (plan !== d.plan) { setOfficePlan(d, plan); touch(p); rebaseUndo(p); }
+    }
+    if (d?.plan && d.src2 && d.floorAreaRepair !== 1) {
+      const before = d.plan, protectedIds = protectedDrawingFaces(d);
+      const alternate = d.reader === 'v2' ? d.v1 : d.v2;
+      const oldFaces = alternate?.faces;
+      d.plan = correctSupportedFloorAreas(before, d.analysis, d.src2.texts || [], protectedIds);
+      if (oldFaces?.length) alternate.faces = correctSupportedFloorAreas({ ...before, faces: oldFaces },
+        alternate.analysis, d.src2.texts || [], protectedIds).faces;
+      d.floorAreaRepair = 1;
+      if (d.plan !== before || alternate?.faces !== oldFaces) { touch(p); rebaseUndo(p); }
     }
     autoReviewFloors(d);
     return d;
