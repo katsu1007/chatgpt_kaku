@@ -100,7 +100,7 @@ export function ask(title, text, { ok = 'はい', cancel = 'やめる', danger =
       onClose: () => res(false)
     });
     m.el.querySelector('[data-no]').onclick = () => { m.close(); };
-    m.el.querySelector('[data-ok]').onclick = () => { res(true); m.el.remove(); };
+    m.el.querySelector('[data-ok]').onclick = () => { res(true); m.close(); };
   });
 }
 

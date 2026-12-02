@@ -71,25 +71,63 @@ export function roomGeom(room, opt = DEFAULTS) {
   const winCount = Math.max(0, Math.round(num(room.winCount)));
   /* 図面で見つけたドア・開口（openRuns）がある部屋は、それを引いて、手で入れたドアの数は使わない（二重に引かないため）
    * ドア：幅×高さ（2.0m、天井が低い時は天井高−5cm）／扉の無い開口：幅×天井高。巾木は開口の幅ぶん短く */
-  const runs = !room.openOff && Array.isArray(room.openRuns) && room.openRuns.length ? room.openRuns : null;
-  const dh = Math.min(2, h - 0.05);
-  const runA = runs ? runs.reduce((s, r) => s + Math.max(0, num(r.len)) * (r.ty === 'd' ? dh : h), 0) : 0;
+  const zones = room.shape === 'free' && !(num(room.h) > 0) && Array.isArray(room.takeoffZones) ? room.takeoffZones : null;
+  const readPerim = zones?.reduce((sum, zone) => sum + Math.max(0, num(zone.perim)), 0);
+  const useZoneHeights = zones?.length && Math.abs(readPerim - perim) < 0.006 &&
+    zones.some(zone => num(zone.h) > 0);
+  const zoneHeight = zone => num(zone.h) > 0 ? num(zone.h) : o.ceilH;
+  const useZoneRuns = useZoneHeights && zones.every(zone => Array.isArray(zone.openRuns));
+  const automaticRuns = !room.openOff && Array.isArray(room.openRuns) && room.openRuns.length
+    ? (useZoneRuns ? zones.flatMap(zone => zone.openRuns.map(run => ({ ...run, h: zoneHeight(zone) }))) : room.openRuns)
+    : null;
+  const runs = automaticRuns && room.doorlessOpenOff ? automaticRuns.filter(run => run.ty === 'd') : automaticRuns;
+  const runA = runs ? runs.reduce((s, r) => {
+    const height = r.h || h;
+    return s + Math.max(0, num(r.len)) * (r.ty === 'd' ? Math.max(0, Math.min(2, height - 0.05)) : height);
+  }, 0) : 0;
   const runW = runs ? runs.reduce((s, r) => s + Math.max(0, num(r.len)), 0) : 0;
   /* 窓：寸法を入れた窓がある部屋は、その面積だけ引いて「窓（か所）」の数は使わない（前のKAKUと同じ。両方引くと引きすぎる） */
   const openings = (runs ? runA : doors * o.doorArea) + (winSized > 0 ? winSized : winCount * o.winArea);
-  const wall1 = Math.max(0, perim * h - openings);
+  // Keep the saved perimeter rounding while using the height of each exposed wall.
+  const gross = useZoneHeights && readPerim > 0
+    ? zones.reduce((sum, zone) => sum + Math.max(0, num(zone.perim)) * zoneHeight(zone), 0) * perim / readPerim
+    : perim * h;
+  const wall1 = Math.max(0, gross - openings);
   const base1 = Math.max(0, perim - (runs ? runW : doors * o.doorW));
+  const fixtureFloor = room.floorOnly ? area : room.shape === 'free' && Array.isArray(room.takeoffZones)
+    ? room.takeoffZones.reduce((sum, zone) => sum + (zone.floorOnly ? Math.max(0, num(zone.area)) : 0), 0) : 0;
+  const heights = useZoneHeights ? [...new Set(zones.map(zoneHeight))] : null;
   return {
-    qty, h,
+    qty, h: heights?.length === 1 ? heights[0] : h,
+    ...(heights ? { heights, standardZoneHeight: zones.some(zone => !(num(zone.h) > 0)) } : {}),
     floor: round3(area * qty),
-    ceil: round3(area * qty),
+    ceil: round3(Math.max(0, area - fixtureFloor) * qty),
     perim: round3(perim * qty),
     wall: round3(wall1 * qty),
     base: round3(base1 * qty),
     count: qty,
     openings: round3(openings * qty),
-    openAuto: runs ? { area: round3(runA * qty), width: round3(runW * qty), doors: runs.filter(r => r.ty === 'd').length * qty, gaps: runs.filter(r => r.ty !== 'd').length * qty } : null
+    openAuto: runs?.length ? { area: round3(runA * qty), width: round3(runW * qty), doors: runs.filter(r => r.ty === 'd').length * qty, gaps: runs.filter(r => r.ty !== 'd').length * qty } : null
   };
+}
+
+export function zoneSurfaceRows(room, opt) {
+  const zones = room.takeoffZones || [];
+  if (!zones.length) return [];
+  const total = roomGeom(room, opt);
+  if (zones.length === 1) return [{ no: zones[0].no, ...total }];
+  const rows = zones.map(zone => ({ no: zone.no, ...roomGeom({
+    shape: 'free', area: zone.area, perim: zone.perim, h: num(room.h) > 0 ? room.h : zone.h, floorOnly: zone.floorOnly,
+    qty: room.qty, openRuns: zone.openRuns, openOff: room.openOff, doorlessOpenOff: room.doorlessOpenOff
+  }, opt) }));
+  const surfaced = ['floor', 'wall', 'ceil'];
+  // Reconcile at the precision shown in the table, including whole-room windows,
+  // loose furniture area, and manually edited room quantities.
+  const cents = n => Math.round(n * 100 + 1e-8);
+  const adjustment = Object.fromEntries(surfaced.map(key => [key,
+    (cents(total[key]) - rows.reduce((sum, row) => sum + cents(row[key]), 0)) / 100]));
+  if (surfaced.some(key => adjustment[key] !== 0)) rows.push(adjustment);
+  return rows;
 }
 
 /* 部屋から数える行か（手入力・配管から数える行は違う） */
@@ -268,6 +306,8 @@ export function check(project, opt = DEFAULTS) {
   const add = (level, msg, ref) => out.push({ level, msg, ...ref });
   rooms.forEach(r => {
     const g = roomGeom(r, o);
+    if (r.wallOpeningReview?.unresolved > 0 && !r.openOff) add('warn',
+      `「${r.name || '名前なし'}」は開口 ${r.wallOpeningReview.unresolved}か所の控除を保留しています。壁の数量を確認してください。`, { roomId: r.id });
     if (!(g.floor > 0)) add('warn', `「${r.name || '名前なし'}」の広さが0です。寸法を入れてください。`, { roomId: r.id });
     if (r.shape !== 'free' && (num(r.w) > 50 || num(r.d) > 50)) add('warn', `「${r.name}」の寸法が50mを超えています。mm で入れていないか確かめてください。`, { roomId: r.id });
     if (num(r.h) > 0 && (num(r.h) < 1.8 || num(r.h) > 6)) add('warn', `「${r.name}」の天井高 ${num(r.h)}m を確かめてください。`, { roomId: r.id });

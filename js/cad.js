@@ -22,7 +22,7 @@ const CAD = (function () {
   /* 文字の幅（全角1・半角0.5） */
   function tw(s,h){var w=0;for(var ch of String(s))w+=(ch.codePointAt(0)<0x80||(ch.codePointAt(0)>=0xFF61&&ch.codePointAt(0)<=0xFF9F))?0.5:1;return w*h}
   /* 図形：{lines:[[x1,y1,x2,y2,layer]], texts:[{s,x,y,h,deg,layer}]}（x,y は m、文字は中心） */
-  var LAYERS=['壁','寸法','室名'];
+  var LAYERS=['壁','寸法','室名','区画輪郭'];
   function jww(G,scale){scale=scale||50;var k=1000/scale,o=new Buf();
     o.raw([74,119,119,68,97,116,97,46]).d(700).s('');
     var A=b64(HA).slice();var dv=new DataView(A.buffer);
@@ -37,7 +37,11 @@ const CAD = (function () {
     var items=[];G.lines.forEach(function(L){items.push({c:'CDataSen',L:L})});G.texts.forEach(function(T){items.push({c:'CDataMoji',T:T})});
     if(items.length<0xFFFF)o.w(items.length);else{o.w(0xFFFF);o.d(items.length)}
     var cls={},idx=1;
-    items.forEach(function(it){if(cls[it.c]==null){o.w(0xFFFF).w(700).w(it.c.length).raw(Array.from(it.c).map(function(c){return c.charCodeAt(0)}));cls[it.c]=idx++}else o.w(0x8000|cls[it.c]);idx++;
+    items.forEach(function(it){if(cls[it.c]==null){o.w(0xFFFF).w(700).w(it.c.length).raw(Array.from(it.c).map(function(c){return c.charCodeAt(0)}));cls[it.c]=idx++}
+      // MFC uses a 32-bit class reference when the class index no longer fits in the short tag.
+      else if(cls[it.c]>=0x7FFF)o.w(0x7FFF).d(0x80000000|cls[it.c]);
+      else o.w(0x8000|cls[it.c]);
+      idx++;
       if(it.c==='CDataSen'){var L=it.L;o.d(0).b(1).w(L[4]===0?2:L[4]===1?3:1).w(0).w(L[4]||0).w(0).w(0);o.f(L[0]*k).f(L[1]*k).f(L[2]*k).f(L[3]*k)}
       else{var T=it.T,h=T.h,w=tw(T.s,h),r=(T.deg||0)*Math.PI/180,cx=T.x*k,cy=T.y*k,ux=Math.cos(r),uy=Math.sin(r),x1=cx-ux*w/2+uy*h/2,y1=cy-uy*w/2-ux*h/2;
         o.d(0).b(1).w(T.layer===2?2:5).w(0).w(T.layer||0).w(0).w(0);o.f(x1).f(y1).f(x1+ux*w).f(y1+uy*w).d(0).f(h).f(h).f(0).f(T.deg||0).s('ＭＳ ゴシック').s(T.s)}});
@@ -47,14 +51,14 @@ const CAD = (function () {
   function dxf(G){var L=[],P=function(){for(var i=0;i<arguments.length;i+=2)L.push(String(arguments[i]),String(arguments[i+1]))},u=function(v){return(Math.round(v*1e6)/1e3).toString()};
     var xs=[],ys=[];G.lines.forEach(function(l){xs.push(l[0],l[2]);ys.push(l[1],l[3])});if(!xs.length){xs=[0];ys=[0]}
     P(0,'SECTION',2,'HEADER',9,'$ACADVER',1,'AC1009',9,'$DWGCODEPAGE',3,'ANSI_932',9,'$INSBASE',10,0,20,0,30,0,9,'$EXTMIN',10,u(Math.min.apply(null,xs)),20,u(Math.min.apply(null,ys)),30,0,9,'$EXTMAX',10,u(Math.max.apply(null,xs)),20,u(Math.max.apply(null,ys)),30,0,9,'$LIMMIN',10,0,20,0,9,'$LIMMAX',10,420000,20,297000,0,'ENDSEC');
-    var LN=['WALL','DIM','ROOM'];
+    var LN=['WALL','DIM','ROOM','ROOM_BOUNDARY'];
     P(0,'SECTION',2,'TABLES',0,'TABLE',2,'LTYPE',70,1,0,'LTYPE',2,'CONTINUOUS',70,0,3,'Solid line',72,65,73,0,40,0.0,0,'ENDTAB',
-      0,'TABLE',2,'LAYER',70,LN.length+1,0,'LAYER',2,'0',70,0,62,7,6,'CONTINUOUS');LN.forEach(function(n,i){P(0,'LAYER',2,n,70,0,62,[7,4,2][i],6,'CONTINUOUS')});
+      0,'TABLE',2,'LAYER',70,LN.length+1,0,'LAYER',2,'0',70,0,62,7,6,'CONTINUOUS');LN.forEach(function(n,i){P(0,'LAYER',2,n,70,0,62,[7,4,2,6][i],6,'CONTINUOUS')});
     P(0,'ENDTAB',0,'TABLE',2,'STYLE',70,1,0,'STYLE',2,'STANDARD',70,0,40,0.0,41,1.0,50,0.0,71,0,42,250,3,'txt',4,'bigfont',0,'ENDTAB',0,'ENDSEC');
     P(0,'SECTION',2,'BLOCKS',0,'ENDSEC');
     P(0,'SECTION',2,'ENTITIES');
     G.lines.forEach(function(l){P(0,'LINE',8,LN[l[4]||0],10,u(l[0]),20,u(l[1]),30,0,11,u(l[2]),21,u(l[3]),31,0)});
-    G.texts.forEach(function(t){P(0,'TEXT',8,LN[t.layer||0],10,u(t.x),20,u(t.y),30,0,40,u(t.h/1000*50),1,String(t.s).replace(/㎡/g,'m2'),50,(t.deg||0).toFixed(3),7,'STANDARD',72,1,11,u(t.x),21,u(t.y),31,0,73,2)});
+    G.texts.forEach(function(t){P(0,'TEXT',8,LN[t.layer||0],10,u(t.x),20,u(t.y),30,0,40,u(t.h/1000*50),1,String(t.s).replace(/[\r\n]+/g,' ').replace(/㎡/g,'m2'),50,(t.deg||0).toFixed(3),7,'STANDARD',72,1,11,u(t.x),21,u(t.y),31,0,73,2)});
     P(0,'ENDSEC',0,'EOF');
     var txt=L.join('\r\n')+'\r\n';return new Uint8Array(sjis(txt))}
   return {jww:jww,dxf:dxf,sjis:sjis};

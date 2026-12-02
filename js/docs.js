@@ -1,5 +1,8 @@
+import { boardHtml } from './board.js';
+import { currentFin } from './roomfin.js';
+import { openPdfCompare } from './field-tools.js';
 /* ⑤ 書類：見積書・請求書・内訳書（印刷してPDF保存）、Excel・CSV、見積もりの履歴と比較 */
-import { state, touch, opts, go } from './app.js';
+import { state, touch, opts, go, masterItems } from './app.js';
 import { totals, check, compare, roomGeom, KINDS, specOf } from './calc.js';
 import { projectXlsx, projectCsv } from './export.js';
 import { floorsOf, autoFloors, floorBreakdown } from './floors.js';
@@ -21,6 +24,8 @@ export function docsStep({ p, body, refresh }) {
         <button class="docbtn" data-doc="invoice">${icon('print')}<div><b>請求書</b><span>振込先は設定の会社情報から</span></div></button>
         <button class="docbtn" data-doc="breakdown">${icon('grid')}<div><b>内訳書</b><span>工事の種類ごと・部屋ごとの数量</span></div></button>
         <button class="docbtn" data-doc="survey">${icon('checkc')}<div><b>現場調査のチェックリスト</b><span>印刷して現場に持って行く紙。部屋ごとの確かめる欄つき</span></div></button>
+        <button class="docbtn" data-doc="board">${icon('layers')}<div><b>数量の根拠ボード</b><span>図面・部屋別の数量・見積を印刷</span></div></button>
+        <button class="docbtn" data-doc="pdfCompare">${icon('compare')}<div><b>旧図と改訂図を比較</b><span>PDFを端末内で重ねる</span></div></button>
         <button class="docbtn" data-doc="xlsx">${icon('excel')}<div><b>Excel で書き出す</b><span>金額は Excel の式なので、Excel でも検算できます</span></div></button>
         <button class="docbtn" data-doc="csv">${icon('down')}<div><b>CSV で書き出す</b><span>ほかのソフトに取り込む時に</span></div></button>
         <a class="docbtn" href="#/settings">${icon('user')}<div><b>会社情報・振込先</b><span>${state.company.name ? esc(state.company.name) : 'まだ入っていません'}</span></div></a>
@@ -47,6 +52,19 @@ export function docsStep({ p, body, refresh }) {
     const d = e.target.closest('[data-doc]');
     if (d) {
       const k = d.dataset.doc;
+      if (k === 'board') {
+        const names = new Map(masterItems().map(item => [item.id, item.name]));
+        const counts = new Map();
+        for (const fixture of p.drawing?.fixtures || []) {
+          if (fixture.t === 'other' || !FIX_NAMES[fixture.t]) continue;
+          counts.set(fixture.t, (counts.get(fixture.t) || 0) + 1);
+        }
+        const finOf = room => Object.fromEntries(Object.entries(currentFin(p, room.id)).map(([key, id]) =>
+          [key, names.get(id) || '']));
+        return printDoc(boardHtml(p, opts(), { finOf,
+          fixCounts: [...counts].map(([type, n]) => ({ name: FIX_NAMES[type], n })) }));
+      }
+      if (k === 'pdfCompare') return openPdfCompare();
       if (k === 'estimate') return issueEstimate(p, draw);
       if (k === 'invoice') return printDoc(invoiceHtml(p));
       if (k === 'breakdown') return printDoc(breakdownHtml(p));
@@ -100,13 +118,20 @@ function showCompare(p, no) {
 }
 
 /* ---------- 印刷 ---------- */
-export async function printDoc(html) {
+export function printEstimates(projects) {
+  const date = today();
+  const opt = opts();
+  const html = projects.map(p => estimateHtml(p, 0, date, opt, true)).join('');
+  return printDoc(html, `見積書_${projects.length}件`);
+}
+
+export async function printDoc(html, fileTitle) {
   /* iPhoneアプリの中：印刷の画面が出ないので、アプリでPDFにして共有メニューを出す */
   const H = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pdf;
   if (H) {
     let css = '';
     try { css = await (await fetch('./css/app.css')).text(); } catch (e) { /* 無くても中身は出る */ }
-    const title = ((html.match(/<h1[^>]*>([^<]*)<\/h1>/) || [])[1] || '書類').trim();
+    const title = fileTitle || ((html.match(/<h1[^>]*>([^<]*)<\/h1>/) || [])[1] || '書類').trim();
     const name = `${title}_${today()}`.replace(/[\\/:*?"<>|]/g, '_');
     const docCss = css.split('\n').filter(l => /^\.doc[\s.{]/.test(l)).join('\n');
     H.postMessage({ name, html: `<!doctype html><html lang="ja"><head><meta charset="utf-8"><style>html,body{margin:0;background:#fff;color:#111;font-family:-apple-system,'Hiragino Sans','Hiragino Kaku Gothic ProN',sans-serif;-webkit-print-color-adjust:exact}${docCss}</style></head><body>${html}</body></html>` });
@@ -143,13 +168,13 @@ function totTable(t) {
     <tr><td>消費税（${t.taxRate}%）</td><td class="r">${yen(t.tax)}</td></tr>
     <tr class="g"><td>合計</td><td class="r">${yen(t.grand)}</td></tr></table>`;
 }
-export function estimateHtml(p, no, date, opt = opts()) {
+export function estimateHtml(p, no, date, opt = opts(), batch = false) {
   const t = totals(p, opt);
-  return `<div class="doc"><h1>御見積書</h1>
+  return `<div class="doc${batch ? ' batch-estimate' : ''}"><h1>御見積書</h1>
     <div class="dhead"><div style="flex:1"><div class="to">${esc(p.customer || '')}　様</div>
       <p style="margin:10px 0 0">下記のとおり御見積申し上げます。</p>
       <table class="meta" style="margin-top:8px"><tr><td>件名</td><td>${esc(p.name || '')}</td></tr><tr><td>現場</td><td>${esc(p.address || '')}</td></tr><tr><td>有効期限</td><td>${esc(p.expiry || '')}</td></tr></table></div>
-      <div><table class="meta" style="margin-left:auto"><tr><td>見積番号</td><td>${esc(p.number || '')}${no ? '（第' + no + '版）' : ''}</td></tr><tr><td>発行日</td><td>${esc(date || today())}</td></tr></table>${companyBlock()}</div></div>
+      <div><table class="meta" style="margin-left:auto"><tr><td>見積番号</td><td>${esc(p.number || '')}${no ? '（第' + no + '版）' : ''}</td></tr><tr><td>${batch ? '出力日' : '発行日'}</td><td>${esc(date || today())}</td></tr></table>${companyBlock()}</div></div>
     <div class="amount"><span>御見積金額（税込）</span><b>${yen(t.grand)}</b></div>
     ${itemsTable(p, t)}${totTable(t)}
     <div class="note">備考：${esc(p.note || '')}</div></div>`;
@@ -181,9 +206,9 @@ export function surveyHtml(p, o = opts()) {
     <h2>部屋ごとに確かめること</h2>
     <p style="font-size:9pt;margin:2px 0 6px">見積もりは下の寸法で計算しています。現場で測った数字が違う時は、右の欄に書いてください。</p>
     <table class="items"><thead><tr><th>部屋</th><th style="width:12%">床 ㎡</th><th style="width:13%">天井高 m</th><th style="width:13%">ドア・窓</th><th style="width:15%">実際の天井高</th><th style="width:27%">今の仕上げ（床／壁／天井）・気づいたこと</th></tr></thead><tbody>
-      ${(p.rooms || []).map(r => { const g = roomGeom(r, o); const noH = !(Number(r.h) > 0);
+      ${(p.rooms || []).map(r => { const g = roomGeom(r, o); const noH = !(Number(r.h) > 0) && (!g.heights || g.standardZoneHeight);
         const dw = g.openAuto ? `図面のドア${g.openAuto.doors}・開口${g.openAuto.gaps}` : `ドア${Math.round(Number(r.doors) || 0)}・窓${(r.windows || []).some(w => Number(w.w) > 0 && Number(w.h) > 0) ? (r.windows || []).reduce((s, w) => s + (Math.round(Number(w.n)) || 0), 0) + '（寸法）' : Math.round(Number(r.winCount) || 0)}`;
-        return `<tr><td>${esc(r.name || '')}${g.qty > 1 ? ` ×${g.qty}` : ''}</td><td class="r">${fmt(g.floor)}</td><td class="r">${fmt(g.h)}${noH ? '<br><span style="font-size:8pt">標準のまま・要実測</span>' : ''}</td><td style="font-size:9pt">${dw}</td><td></td><td style="height:30pt"></td></tr>`; }).join('') || '<tr><td colspan="6">部屋がまだありません</td></tr>'}
+        return `<tr><td>${esc(r.name || '')}${g.qty > 1 ? ` ×${g.qty}` : ''}</td><td class="r">${fmt(g.floor)}</td><td class="r">${g.heights?.length > 1 ? g.heights.map(h => fmt(h, 3)).join('・') : fmt(g.h, 3)}${noH ? '<br><span style="font-size:8pt">標準のまま・要実測</span>' : ''}</td><td style="font-size:9pt">${dw}</td><td></td><td style="height:30pt"></td></tr>`; }).join('') || '<tr><td colspan="6">部屋がまだありません</td></tr>'}
     </tbody></table>
     ${Object.keys(cnt).length ? `<h2>設備の器具（図面で数えた数）</h2>
     <table class="items"><thead><tr><th>器具</th><th style="width:16%">図面の数</th><th style="width:16%">実際の数</th><th style="width:40%">メーカー・品番・状態</th></tr></thead><tbody>
@@ -204,7 +229,7 @@ function breakdownHtml(p) {
       ${Object.entries(groups).map(([k, a]) => `<tr><td>${k}</td><td class="r">${a.length}</td><td class="r">${a.reduce((s, x) => s + x[1].amount, 0).toLocaleString('ja-JP')}</td></tr>`).join('')}
       <tr><td><b>小計</b></td><td></td><td class="r"><b>${t.subtotal.toLocaleString('ja-JP')}</b></td></tr></tbody></table>
     <h2>部屋ごとの数量</h2><table class="items"><thead><tr><th>部屋</th><th>床 ㎡</th><th>天井 ㎡</th><th>壁 ㎡</th><th>周長 m</th><th>巾木 m</th><th>天井高 m</th></tr></thead><tbody>
-      ${p.rooms.map(r => { const g = roomGeom(r, o); return `<tr><td>${esc(r.name)}${g.qty > 1 ? ` ×${g.qty}` : ''}</td><td class="r">${fmt(g.floor)}</td><td class="r">${fmt(g.ceil)}</td><td class="r">${fmt(g.wall)}</td><td class="r">${fmt(g.perim)}</td><td class="r">${fmt(g.base)}</td><td class="r">${fmt(g.h)}</td></tr>`; }).join('')}
+      ${p.rooms.map(r => { const g = roomGeom(r, o); return `<tr><td>${esc(r.name)}${g.qty > 1 ? ` ×${g.qty}` : ''}</td><td class="r">${fmt(g.floor)}</td><td class="r">${fmt(g.ceil)}</td><td class="r">${fmt(g.wall)}</td><td class="r">${fmt(g.perim)}</td><td class="r">${fmt(g.base)}</td><td class="r">${g.heights?.length > 1 ? g.heights.map(h => fmt(h, 3)).join('・') : fmt(g.h, 3)}</td></tr>`; }).join('')}
     </tbody></table>
     ${Object.entries(groups).map(([k, a]) => `<h2>${k}</h2><table class="items"><thead><tr><th>工事項目</th><th style="width:22%">規格・仕様</th><th style="width:12%">数量</th><th style="width:6%">単位</th><th style="width:12%">単価</th><th style="width:14%">金額</th></tr></thead><tbody>
       ${a.map(([l, x]) => `<tr><td>${esc(l.name)}</td><td>${esc(specOf(l))}</td><td class="r">${fmt(x.qty, 3)}</td><td>${esc(l.unit || '')}</td><td class="r">${Math.round(l.price || 0).toLocaleString('ja-JP')}</td><td class="r">${x.amount.toLocaleString('ja-JP')}</td></tr>`).join('')}</tbody></table>`).join('')}

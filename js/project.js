@@ -1,14 +1,22 @@
+import { addRoomOutlines, checkDxfLines, compareFloorReadings, confirmedRoomName, correctSupportedFloorAreas, detailGroups, floorReadingFaces, graphRoomAt, linesInSheet, recoverAdjacentDoorZones, recoverMissingDoorRooms, repairImportedFaces, repairOfficeFaces, roomLabelsForRegistration, straightenDoorThresholds, trimImportedDoorSweeps, withoutContainedFurniture } from './geometry-check.js';
+import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet, showTakeoffTrace } from './field-tools.js';
+import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint, roomRegistrationSheet, roomRegistrationSheetGroups, verifiedDimensionLines } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
 import { state, registerView, setTop, go, touch, opts, findProject, masterItems, categories, removeProject, restoreProject, newProject, flush, trackUndo, paintUndo, stepUndo, rebaseUndo, resetUndo } from './app.js';
-import { roomGeom, lineQty, netQty, totals, check, MEASURES, KINDS, isRoomBased, hatsuCalc, hatsuItem, cutItem, ZANDO_F, wallGroup, lineBasis, okState, okMark, hasCode, missingWaste, isDemoArea, wasteRows } from './calc.js';
+import { roomGeom, zoneSurfaceRows, lineQty, netQty, totals, check, MEASURES, KINDS, isRoomBased, hatsuCalc, hatsuItem, cutItem, ZANDO_F, wallGroup, lineBasis, okState, okMark, hasCode, missingWaste, isDemoArea, wasteRows } from './calc.js';
 import { workChecks } from './workcheck.js';
 import { makerLinks } from './makers.js';
 import { analyzeAll as analyzeFrame, VER as R2VER } from './reader2/index.js';
 import { groupRoles, ROLE } from './reader2/lines.js';
+import { roomEvidenceInSheet } from './reader2/sheets.js';
+import { classifyRoomLines } from './reader2/room-lines.js';
+import { roomFromThresholds } from './reader2/room-boundaries.js';
+import { addFixtureFloorZones } from './reader2/fixture-floors.js';
+import { measuredWallLength, verifyWallOpenings, wallLineKey } from './reader2/wall-openings.js';
 import { modelFor, normalizeText } from './reader2/text.js';
 import { SYS, MANY, sysOptions, rebuild, PIPE_LOSS } from './piping.js';
-import { importDrawing, groupGeom, roomHoles, planCH, orderFaces as orderFacesOf } from './drawing.js';
-import { readWithFixtures, oldFaceLights, roomOpenRuns, FIX_NAMES, FIX_ITEMS, FIX_WORDS } from './legacy.js';
+import { importDrawing, faceInteriorPoint, groupGeom, roomHoles, planCH, orderFaces as orderFacesOf } from './drawing.js';
+import { readWithFixtures, oldFaceLights, roomOpeningCandidates, FIX_NAMES, FIX_ITEMS, FIX_WORDS } from './legacy.js';
 import { planView, roomColor } from './planview.js';
 import { USES, DEF_LM, needCount, pitchFor, luxOf, wirePlan, cableQty, pip, polyD } from './lighting.js';
 /* iPhone・iPad では、選べるファイルの種類を絞ると .jww・.jwc・.dxf が灰色になって選べない（iPhone がこの拡張子を知らないため）。
@@ -29,7 +37,7 @@ import { docsStep } from './docs.js';
 
 const STEPS = [
   { n: 1, t: '現場', s: 'お客様と現場', lead: 'お客様の名前と現場の住所を入れてください。見積書にそのまま載ります。' },
-  { n: 2, t: '部屋', s: '寸法を入れる', lead: '図面がある時は「図面を選ぶ」で読み込んで、区画をタップして部屋にしてください。図面が無い時は「部屋を足す」で幅と奥行（m）を入れてください。床・壁・天井の面積が自動で出ます。' },
+  { n: 2, t: '部屋', s: '寸法を入れる', lead: '図面を読み込むと、根拠がそろった部屋を自動で登録します。ほかの部屋は図面の区画から選べます。図面が無い時は「部屋を足す」で寸法を入力できます。' },
   { n: 3, t: '工事', s: '品目を選ぶ', lead: '「一覧から選ぶ」で工事の品目を選んでください。床・壁・天井の品目は、部屋の寸法から数量が自動で入ります（材料はロス込み）。' },
   { n: 4, t: '確認', s: '検算と金額', lead: '計算をもう一度別の方法で確かめ、間違いやすい所を出します。赤い所を直してから書類を作ってください。' },
   { n: 5, t: '書類', s: '見積書を出す', lead: '見積書・請求書・内訳書を作ります。見積書を出すたびに「第○版」として記録が残り、前の版と比べられます。' }
@@ -59,12 +67,12 @@ registerView('project', async (el, route) => {
   paintUndo();
 
   el.innerHTML = `
-    <div class="phead">
+    <div class="phead field-project-head">
       <button class="iconbtn" onclick="location.hash='#/projects'" aria-label="案件の一覧へ">${icon('back')}</button>
       <div class="t"><h2 data-out="pname">${esc(p.name || '名前のない案件')}</h2><div class="meta" data-out="pmeta"></div></div>
       <div class="grand"><div class="k">合計（税込）</div><div class="v money" data-out="grand"></div><div class="small muted" data-out="gross"></div></div>
     </div>
-    <nav class="steps" id="steps"></nav>
+    <nav class="steps" id="steps" aria-label="見積もりの工程"></nav>
     <div class="lead">${icon('info')}<span>${STEPS[step - 1].lead}</span></div>
     <div id="stepBody"></div>
     <div class="nextbar" id="nextbar"></div>`;
@@ -102,14 +110,18 @@ function refresh(p, step) {
   $('#steps').innerHTML = STEPS.map(s => {
     const done = stepDone(p, s.n);
     const err = s.n === 4 && p.lines.length && errs;
-    return `<a class="step ${s.n === step ? 'on' : ''} ${done ? 'done' : ''} ${err ? 'err' : ''}" href="#/p/${encodeURIComponent(p.id)}/${s.n}">
+    return `<a class="step ${s.n === step ? 'on' : ''} ${done ? 'done' : ''} ${err ? 'err' : ''}"${s.n === step ? ' aria-current="step"' : ''} href="#/p/${encodeURIComponent(p.id)}/${s.n}">
       <span class="n">${done ? icon('check') : err ? '!' : s.n}</span><span><b>${s.t}</b><small>${err ? `要確認 ${errs}` : s.s}</small></span></a>`;
   }).join('');
   $$('.step .n svg').forEach(s => { s.style.width = '16px'; s.style.height = '16px'; });
   /* 部屋のチップ */
   p.rooms.forEach(r => {
     const g = roomGeom(r, o);
-    set('room:' + r.id, (g.openAuto ? `<span class="chip" style="border-color:var(--info)">図面のドア ${g.openAuto.doors}・開口 ${g.openAuto.gaps} <b>−${fmt(g.openAuto.area)}</b>㎡</span>` : '') + `<span class="chip">床 <b>${fmt(g.floor)}</b>㎡</span><span class="chip">壁 <b>${fmt(g.wall)}</b>㎡</span><span class="chip">天井 <b>${fmt(g.ceil)}</b>㎡</span><span class="chip">周り <b>${fmt(g.perim)}</b>m</span><span class="chip">巾木 <b>${fmt(g.base)}</b>m</span>${Number(r.h) > 0 ? `<span class="chip">天井高 <b>${fmt(g.h)}</b>m</span>` : `<span class="chip" style="border-color:var(--warn);color:var(--warn)" title="天井高を入れていないので、標準の高さで壁の面積を計算しています">天井高 <b>${fmt(g.h)}</b>m（標準のまま・未入力）</span>`}`);
+    const heightLabel = g.heights?.length > 1 ? `${g.heights.map(height => fmt(height, 3)).join('・')}m`
+      : `${fmt(g.h, 3)}m`;
+    const standard = !(Number(r.h) > 0) && (!g.heights || g.standardZoneHeight);
+    set('zones:' + r.id, surfaceTable(zoneSurfaceRows(displayedZones(r, p.drawing), o)));
+    set('room:' + r.id, (g.openAuto ? `<span class="chip" style="border-color:var(--info)">図面のドア ${g.openAuto.doors}・開口 ${g.openAuto.gaps} <b>−${fmt(g.openAuto.area)}</b>㎡</span>` : '') + `<span class="chip">床 <b>${fmt(g.floor)}</b>㎡</span><span class="chip">壁 <b>${fmt(g.wall)}</b>㎡</span><span class="chip">天井 <b>${fmt(g.ceil)}</b>㎡</span><span class="chip">周り <b>${fmt(g.perim)}</b>m</span><span class="chip">巾木 <b>${fmt(g.base)}</b>m</span>${Number(r.h) > 0 ? `<span class="chip">天井高 <b>${heightLabel}</b></span>` : `<span class="chip" ${standard ? 'style="border-color:var(--warn);color:var(--warn)"' : ''}>天井高 <b>${heightLabel}</b>${standard ? '（標準高を含む）' : '（図面）'}</span>`}`);
   });
   /* 明細の金額 */
   let mItems = null;
@@ -197,6 +209,24 @@ function finChips(p, r) {
   const list = SLOTS.filter(s => f[s.k]).map(s => `<span class="chip">${s.part}${s.role ? s.role === '仕上げ' ? '' : s.role : ''} <b>${esc(nm(f[s.k]))}</b></span>`);
   return `<div class="chips" style="margin-bottom:8px">${list.length ? list.join('') : `<span class="small muted">仕上げはまだです。「仕上げ」で床・壁・天井・巾木を選べます。</span>`}</div>`;
 }
+function surfaceTable(rows) {
+  return rows.length ? `<table class="zone-surfaces"><thead><tr><th scope="col">区画</th><th scope="col">床 ㎡</th><th scope="col">壁 ㎡</th><th scope="col">天井 ㎡</th></tr></thead><tbody>${
+    rows.map(row => `<tr><th scope="row">${row.no != null ? `区画${esc(row.no)}` : '部屋全体の調整'}</th><td>${fmt(row.floor)}</td><td>${fmt(row.wall)}</td><td>${fmt(row.ceil)}</td></tr>`).join('')
+  }</tbody></table>` : '';
+}
+
+function displayedZones(room, drawing) {
+  if (room.takeoffZones?.length) return room;
+  if (room.src !== 'plan' || !room.faces?.length || !drawing?.plan) return room;
+  const byId = new Map(drawing.plan.faces.map(face => [face.i, face]));
+  const faces = room.faces.map(id => byId.get(id)).filter(face => face?.poly?.length >= 3);
+  if (faces.length !== room.faces.length) return room;
+  const geo = groupGeom(faces);
+  const runs = roomOpeningCandidates(room.faces, drawing.plan, drawing.open);
+  return { ...room, takeoffZones: faces.map((face, i) => ({ id: face.i, no: face.no, area: face.area,
+    perim: geo.walls[i], h: room.h, floorOnly: !!face.floorOnly, openRuns: runs.filter(run => run.faceId === face.i) })) };
+}
+
 function roomCard(r, i, p) {
   const free = r.shape === 'free';
   const num = (k, label, unit, hint = '', step = '0.01') => `<label class="f">${label}${hint ? `<span class="hint">${hint}</span>` : ''}<div class="unitwrap"><input class="in num" inputmode="decimal" type="number" step="${step}" min="0" data-rk="${k}" value="${esc(r[k] ?? '')}"><span>${unit}</span></div></label>`;
@@ -210,7 +240,7 @@ function roomCard(r, i, p) {
     <div class="row" style="margin-bottom:10px"><span class="small muted">形</span><div class="seg"><button data-shape="rect" class="${free ? '' : 'on'}">四角（幅×奥行）</button><button data-shape="free" class="${free ? 'on' : ''}">面積で入れる（L字など）</button></div></div>
     <div class="rfields">
       ${free ? num('area', '床の面積', '㎡') + num('perim', '周りの長さ', 'm') : num('w', '幅', 'm', '例 3.64') + num('d', '奥行', 'm')}
-      ${num('h', '天井高', 'm', `空なら ${opts().ceilH}m`)}
+      ${num('h', '天井高', 'm', r.takeoffZones?.some(zone => Number(zone.h) > 0) ? '空欄なら区画の高さを使用' : `空なら ${opts().ceilH}m`)}
       ${num('qty', '同じ部屋の数', '室', '', '1')}
       ${num('doors', 'ドア', 'か所', '1か所 1.6㎡', '1')}
       ${num('winCount', '窓（数だけ）', 'か所', '1か所 1.6㎡', '1')}
@@ -230,8 +260,12 @@ function roomCard(r, i, p) {
         <button class="iconbtn" data-act="delWin" data-wi="${wi}" aria-label="この窓を消す">${icon('x')}</button></div>`).join('')}
         <div><button class="btn sm" data-act="addWin">${icon('plus')}窓を足す</button></div></div>
     </details>
+    ${openingReviewRow(r)}
+    ${r.wallOpeningReview?.unresolved > 0 && !r.openOff ? `<p class="small muted" style="margin:8px 0 0">未確認の開口 ${r.wallOpeningReview.unresolved}か所（計 ${fmt(r.wallOpeningReview.unresolvedWidth, 2)}m）は壁・巾木の控除を保留しています。</p>` : ''}
     ${(r.openRuns || []).length ? `<label class="row small muted" style="gap:8px;margin-top:10px"><input type="checkbox" data-open-toggle ${r.openOff ? '' : 'checked'} style="width:20px;height:20px">図面で見つけたドア・開口を壁の面積から引く（引く時は、上の「ドア」の数は使いません）</label>` : ''}
     <div class="chips" data-out="room:${r.id}"></div>
+    ${(r.takeoffZones?.length || (r.src === 'plan' && r.faces?.length && p.drawing?.plan)) ? `<details class="more"><summary>区画ごとの数量</summary>
+      <div class="zone-scroll" data-out="zones:${r.id}"></div><p class="small muted">天井は平面図の水平投影面積です。</p></details>` : ''}
   </div>`;
 }
 
@@ -243,35 +277,69 @@ function elecRow(p) {
     ${E && E.summary ? '<button class="btn sm ghost danger" data-act="elecOff">入れた分を外す</button>' : ''}</div>`;
 }
 /* 図面を全画面で編集する（プレビューの右上のボタン）。描き直しても全画面のまま */
-let dwgFs = false;
 /* 図面の作業の状態（モード・照明の道具・拡大）。上の矢印（案件全体の元に戻す・やり直す）は画面を作り直すので、
  * 作り直した後も同じモード・同じ拡大のまま続けられるように、作り直す前の状態をここから読む（かつ「照明で戻す・進むを押すと全体に戻る」） */
 let workNow = null;
-function drawingCard(p) {
+const drawingImports = new Set();
+const lightingJobs = new WeakSet();
+function openingReviewRow(room) {
+  const review = openingReview(room);
+  if (!review.count) return '';
+  return `<label class="row small muted" style="gap:8px;margin-top:8px">
+    <input type="checkbox" data-gap-review ${room.doorlessOpenOff ? 'checked' : ''} ${room.openOff ? 'disabled' : ''}>
+    扉のない開口 ${review.count}件（計 ${fmt(review.width, 2)}m）を控除から外す${review.suspicious ? '・要確認（周長の30%以上）' : ''}
+  </label>`;
+}
+const DRAWING_TOOLS = [
+  ['meas', '測る'], ['rescue', '区画を探し直す'], ['furniture', '家具まわりを比較'],
+  ['light', '照明・配線'], ['fix', '器具を直す'], ['place', '器具を置く'],
+  ['wall', '壁の解体・仕上げ'], ['cut', 'カッター']
+];
+const drawingToolNames = new Map(DRAWING_TOOLS);
+
+function drawingCard(p, dwgFs) {
   const d = p.drawing;
-  if (!d || !d.plan) return `<div class="card" style="margin-bottom:14px"><div class="row"><div style="flex:1;min-width:220px"><h2>図面から部屋を作る</h2>
-      <div class="sub" style="margin:0">JWW・DXF・PDF の図面を読み込むと、部屋の区画が自動で見つかります。区画をタップして部屋にしてください。写真やスキャンしたPDFは、下に敷いて角をなぞって拾えます。</div></div>
-      <label class="btn primary" style="cursor:pointer">${icon('up')}図面を選ぶ<input type="file" id="dwgFile" accept="${DWG_ACCEPT}" hidden></label>
-      <button class="btn" data-act="sketch">${icon('grid')}寸法・なぞって間取りを作る</button></div>
-      <div class="small muted" style="margin-top:6px">図面ファイルが無い時は「寸法・なぞって間取りを作る」：四角の寸法・向きと長さ・PDFや写真の角をなぞって、間取りを作れます。</div>
-      <div class="small muted" id="dwgStatus" style="margin-top:8px"></div>${elecRow(p)}</div>`;
-  return `<div class="card" style="margin-bottom:14px">
-    <div class="row" style="margin-bottom:10px"><div style="flex:1;min-width:200px"><h2>${icon('layers').replace('<svg', '<svg style="width:18px;height:18px;vertical-align:-3px"')} ${esc(d.fileName || '図面')}</h2>
-      <div class="sub" style="margin:0">区画 ${d.plan.faces.length} 個${planCH(d.plan) ? `・図面の天井高 ${planCH(d.plan)}m` : ''}。区画をタップして選び、下のボタンで部屋にしてください。</div></div>
-      ${d.fixtures ? `<button class="btn sm primary" data-act="open3d">${icon('cube')}3Dで見る</button>` : ''}
-      ${d.sketch ? `<button class="btn sm" data-act="sketch">${icon('grid')}間取りを直す</button>` : ''}
-      <button class="btn sm" data-act="cadOut">${icon('down')}JWW・DXF</button>
-      <label class="btn sm" style="cursor:pointer">${icon('up')}読み直す<input type="file" id="dwgFile" accept="${DWG_ACCEPT}" hidden></label>
-      <button class="btn sm ghost danger" data-act="dwgClear">${icon('trash')}図面を消す</button></div>
+  if (!d || !d.plan) return `<section class="card field-drawing-card field-drawing-empty">
+    <div class="field-import">
+      <span class="field-file-icon">${icon('layers')}</span>
+      <div><h2>図面を読み込む</h2>
+        <p>JWW・JWC・DXF・PDFに対応。写真やスキャンした図面は、角をなぞって拾えます。</p>
+        <div class="row"><label class="btn primary field-upload">${icon('up')}図面を選ぶ<input type="file" id="dwgFile" accept="${DWG_ACCEPT}"></label>
+        <button class="btn" data-act="sketch">${icon('grid')}間取りを作る</button></div>
+      </div>
+    </div>
+    <div class="small muted" id="dwgStatus" role="status"></div>${elecRow(p)}</section>`;
+  return `<section class="card field-drawing-card">
+    <div class="field-drawing-file"><span class="field-file-icon">${icon('layers')}</span>
+      <div><h2>${esc(d.fileName || '図面')}</h2>
+      <p>区画 ${d.plan.faces.length} 個${planCH(d.plan) ? `・天井高 ${planCH(d.plan)}m` : ''}</p></div></div>
     <div id="dwgEdit" class="${dwgFs ? 'dwg-fs' : ''}"><div class="dwg-fs-head"><b class="small" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name || '図面')}</b><button class="btn sm" data-act="dwgFs">${icon('shrink')}全画面をやめる</button></div>
-    <div class="seg" id="dwgMode" style="margin-bottom:8px"><button data-mode="room">部屋を作る</button><button data-mode="fix">器具を直す</button><button data-mode="wall">壁の解体・仕上げ</button><button data-mode="cut">カッター</button><button data-mode="light">照明・配線</button><button data-mode="place">器具を置く</button><button data-mode="meas">測る</button></div>
+    <div id="dwgMode">
+      <details class="dwg-tools">
+        <summary class="btn sm">${icon('grid')}図面ツール</summary>
+        <div class="dwg-tool-list">
+          ${DRAWING_TOOLS.filter(([key]) => key !== 'furniture' || d.v2?.faces?.length)
+            .map(([key, label]) => `<button type="button" class="btn sm" data-mode="${key}">${label}</button>`).join('')}
+          ${d.fixtures ? '<button class="btn sm" data-act="open3d">3Dで見る</button>' : ''}
+          ${d.sketch ? '<button class="btn sm" data-act="sketch">間取りを直す</button>' : ''}
+          ${sheetsOf(d).filter(sheet => sheet.kind !== 'table').length >= 2 ? '<button class="btn sm" data-act="sheetCompare">同じ階の図を重ねる</button>' : ''}
+          <button class="btn sm" data-act="pdfCompare">改訂図を比較</button>
+          <button class="btn sm" data-act="cadOut">JWW・DXFを書き出す</button>
+          <label class="btn sm">図面を読み直す<input type="file" id="dwgFile" accept="${DWG_ACCEPT}"></label>
+          <button class="btn sm danger" data-act="dwgClear">図面を消す</button>
+          <button class="btn sm" data-act="selRest">未登録の区画を全部選ぶ</button>
+          <button class="btn sm" data-act="dimensionReview" hidden>寸法線か確認</button>
+        </div>
+      </details>
+      <div class="row dwg-active-tool" hidden><span class="small" id="dwgActiveTool" role="status"></span><button class="btn sm primary" type="button" data-mode="room">完了</button></div>
+    </div>
     ${oldReadRow(d)}${sheetRow(d)}<div id="dwgView"></div>${sheetNotes(d)}${titleRow(p)}
     <div class="addbar" style="margin-top:10px" id="dwgBar"></div></div>
     <div id="dwgDemo"></div>
     <div id="dwgFix">${fixSummary(d)}</div>${elecRow(p)}
     <details class="more"><summary>区画の一覧から選ぶ（図面で押しにくい小さい区画など）</summary><div class="facelist" id="dwgFaces"></div></details>
     ${r2row(d)}
-    <div class="small muted" id="dwgStatus" style="margin-top:6px"></div></div>`;
+    <div class="small muted" id="dwgStatus" role="status"></div></section>`;
 }
 
 /* 新しい読み取りで分かったことの続き：つないだ文字・名前の提案・器具ではない物・表の設備機器 */
@@ -307,14 +375,32 @@ export function sheetsOf(d) {
   const T = [...S].sort((p, q) => Math.abs(q.box[3] - p.box[3]) > 1 ? q.box[3] - p.box[3] : p.box[0] - q.box[0]);
   const cnt = {}, seen = {}; T.forEach(x => { cnt[x.title] = (cnt[x.title] || 0) + 1; });
   return T.map((x, k) => { const key = sheetKey(x.box); const dup = x.title && cnt[x.title] > 1 ? `（${(seen[x.title] = (seen[x.title] || 0) + 1)}つ目）` : '';
-    return { ...x, title: x.title ? x.title + dup : '', key, k, use: key in U ? !!U[key] : !(x.kind === 'table' || (both && x.kind === 'now')) }; });
+    return { ...x, sourceTitle: x.title, title: x.title ? x.title + dup : '', key, k, use: key in U ? !!U[key] : !(x.kind === 'table' || (both && x.kind === 'now')) }; });
+}
+
+function registrationSheets(d) {
+  const sheets = sheetsOf(d);
+  if (sheets.length) return sheets;
+  return (d.analysis?.sheets || []).filter(sheet => sheet.box?.length === 4).map(sheet =>
+    ({ ...sheet, key: sheetKey(sheet.box), use: sheet.kind !== 'table' }));
 }
 /* 使わない図の中の区画（区画の真ん中が図枠の中）に「除外」の印 */
 export function sheetMarks(d) {
-  const out = {}, off = sheetsOf(d).filter(x => !x.use);
-  if (!off.length) return out;
-  (d.plan.faces || []).forEach(f => { const x = f.cx, y = f.cy; const sh = off.find(o => x >= o.box[0] && x <= o.box[2] && y >= o.box[1] && y <= o.box[3]); if (sh) out[f.i] = { s: 'out', type: 'sheet', why: `使わない図（${sh.title || `図 ${sh.k + 1}`}）の中です` }; });
-  return out;
+  const faces = d.plan?.faces || [];
+  const sheets = sheetsOf(d), marks = multiSheetFaceMarks(faces, sheets);
+  for (const face of faces) {
+    const frame = d.analysis?.marks?.[face.i]?.type === 'frame' && face.poly?.length === 4 && !face.hand;
+    const wholeFrame = frame && sheets.some(({ box: [left, bottom, right, top] }) => {
+      if (face.area < (right - left) * (top - bottom) * 0.9) return false;
+      const xs = face.poly.map(([x]) => x), ys = face.poly.map(([, y]) => y);
+      return Math.abs(Math.min(...xs) - left) < 0.15 && Math.abs(Math.max(...xs) - right) < 0.15 &&
+        (Math.abs(Math.min(...ys) - bottom) < 0.15 || Math.abs(Math.max(...ys) - top) < 0.15);
+    });
+    if (face.officeFrame || wholeFrame) marks[face.i] = {
+      s: 'out', hide: true, type: 'sheet-boundary', why: '図枠全体の輪郭は拾いから外しています'
+    };
+  }
+  return marks;
 }
 /* 表題欄の工事名称（どちらの読み取りでも出す）。案件の名前と違う時だけ「案件の名前に入れる」 */
 /* 文字を覚えていない前の版の図面：図の分け方・工事名称は読み直さないと出ない。その事を先に知らせる（後で気付かないように） */
@@ -331,19 +417,21 @@ function titleRow(p) {
 function sheetRow(d) {
   const S = sheetsOf(d); if (!S.length) return '';
   const kindTag = x => x.kind === 'now' ? '今の図' : x.kind === 'plan' ? '改修' : x.kind === 'table' ? '表' : '';
-  return `<div style="margin-top:8px"><div class="small dwg-fs-hide" style="margin-bottom:4px"><b>この図面の中の図</b><span class="muted">（名前を押すとその図を大きく出します。印は使う図です）</span></div>
-    <div class="row dwg-sheets" style="gap:6px;flex-wrap:wrap">
-      <button class="btn sm" data-sheetzoom="" style="min-height:40px">全体</button>
-      ${S.map(x => `<span class="row" style="gap:0;border:1px solid ${x.use ? 'var(--accent)' : 'var(--line)'};border-radius:10px;overflow:hidden;background:${x.use ? 'rgba(255,138,61,.10)' : 'transparent'}">
-        <label style="display:flex;align-items:center;padding:0 8px;min-height:40px;cursor:pointer"><input type="checkbox" data-sheet="${x.key}" ${x.use ? 'checked' : ''} style="width:20px;height:20px" aria-label="${esc(x.title || `図 ${x.k + 1}`)}を使う"></label>
-        <button data-sheetzoom="${x.key}" style="border:0;background:none;color:${x.use ? 'var(--text)' : 'var(--faint)'};padding:0 10px 0 2px;min-height:40px;font-size:13px;cursor:pointer">${esc(x.title || `図 ${x.k + 1}`)}${kindTag(x) ? `<span style="opacity:.7">（${kindTag(x)}）</span>` : ''}</button></span>`).join('')}
-    </div></div>`;
+  const choices = new Set((d.pendingRoomSheets || []).flat());
+  return `<div class="field-sheet-picker"><div class="small dwg-fs-hide field-sheet-caption"><b>この図面の中の図</b> <span class="muted">チェックした図を拾いに使います</span></div>
+    <div class="row dwg-sheets">
+      <button class="btn sm" data-sheetzoom="">全体</button>
+      ${S.map(x => `<span class="field-sheet-option${x.use ? ' on' : ''}">
+        <label><input type="checkbox" data-sheet="${x.key}" ${x.use ? 'checked' : ''} aria-label="${esc(x.title || `図 ${x.k + 1}`)}を使う"></label>
+        <button data-sheetzoom="${x.key}">${esc(x.title || `図 ${x.k + 1}`)}${kindTag(x) ? `<span>（${kindTag(x)}）</span>` : ''}${choices.has(x.key) ? '<span> を使う</span>' : ''}</button></span>`).join('')}
+    </div>${choices.size ? '<p class="small muted" data-room-sheet-pending>同じ階の別案があります。使う図を選ぶと部屋を自動で登録します。</p>' : ''}</div>`;
+
 }
 function sheetNotes(d) {
   const S = sheetsOf(d); if (!S.length) return '';
   const alts = S.filter(x => x.use && x.alt);
   return `<div class="dwg-fs-hide" style="margin-top:8px">
-    <span class="small muted">印を外した図の区画は灰色になり、「全部選ぶ」や照明の自動配置に入りません。${S.some(x => x.kind === 'now') && S.some(x => x.kind === 'plan') ? '今の図は、最初は使わないにしてあります（改修の図と同じ所を二重に数えないため）。' : ''}${S.some(x => x.kind === 'table') ? '表の図は、最初は使わないにしてあります。' : ''}</span>
+    <span class="small muted">図の外側や、図をまたぐ区画は拾い対象から外します。印を外した図は「全部選ぶ」や照明の自動配置に入りません。${S.some(x => x.kind === 'now') && S.some(x => x.kind === 'plan') ? '今の図は、最初は使わないにしてあります（改修の図と同じ所を二重に数えないため）。' : ''}${S.some(x => x.kind === 'table') ? '表の図は、最初は使わないにしてあります。' : ''}</span>
     ${S.some(x => /（\dつ目）$/.test(x.title)) ? `<div class="small" style="margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(255,176,32,.12);color:#ffb020">⚠ 同じ名前の図が2つ以上あります。名前からは今の図か改修の図か分からないので、全部使うにしてあります。図面を見て、使わない方の印を外してください（そのままだと同じ所を二重に数えます）。</div>` : ''}
     ${alts.length >= 2 ? `<div class="small" style="margin-top:6px;padding:8px 10px;border-radius:8px;background:rgba(255,176,32,.12);color:#ffb020">⚠ 改修の案が ${alts.length} つとも使うになっています（${alts.map(x => esc(x.title)).join('・')}）。同じ所の別の案なので、見積もりに使う案だけに印を付けてください（そのままだと同じ所を二重に数えます）。</div>` : ''}
     <div class="small muted" style="margin-top:6px">※ 印を外すと、その図の中に自動で並べた照明も消えます（知らせの「照明を戻す」で戻せます）。</div></div>`;
@@ -430,13 +518,13 @@ function fixLinesDialog(p, after) {
 }
 
 /* 一番近い線（壁の解体で線をタップした時） */
-function nearestSeg(plan, x, y, tol) {
+function nearestSeg(plan, x, y, tol, skip) {
   let best = -1, bd = tol;
   plan.segs.forEach((s, i) => {
     const dx = s[2] - s[0], dy = s[3] - s[1], L2 = dx * dx + dy * dy; if (!L2) return;
     const t = Math.max(0, Math.min(1, ((x - s[0]) * dx + (y - s[1]) * dy) / L2));
     const d = Math.hypot(s[0] + t * dx - x, s[1] + t * dy - y);
-    if (d < bd) { bd = d; best = i; }
+    if (d < bd && !skip?.(s)) { bd = d; best = i; }
   });
   return best;
 }
@@ -452,7 +540,7 @@ export function wallRooms(p, w) {
   const edgeD = (q, P) => { let m = 1e9; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy, t = L2 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / L2)) : 0; m = Math.min(m, Math.hypot(a[0] + t * dx - q[0], a[1] + t * dy - q[1])); } return m; };
   return p.rooms.filter(r => r.src === 'plan').map(r => {
     const F = (r.faces || []).map(i => plan.faces.find(f => f.i === i)).filter(Boolean);
-    const hit = pts.filter(q => F.some(f => edgeD(q, f.poly) < 0.06)).length;
+    const hit = pts.filter(q => F.some(f => !f.floorOnly && edgeD(q, f.poly) < 0.06)).length;
     return { r, k: hit / pts.length };
   }).filter(x => x.k >= 0.5).sort((a, b) => b.k - a.k).map(x => x.r);
 }
@@ -580,11 +668,12 @@ function snapPt(plan, x, y, tol) {
 }
 
 function stepRooms(ctx) {
+  let dwgFs = false;
   const { p, body, refresh } = ctx;
   const sel = new Set();
   let view = null;
   let mode = 'room', fsel = -1, addAt = null, cutA = null, ltool = 'light', linkSel = null;
-  let holesOn = true, selGeoKey = '', selGeo = null;   // 選んでいる区画の中の「囲まれた所」を床に入れるか（部屋にする前に決める）
+  let holesOn = true, selGeoKey = '', selGeo = null, inspectedFace = null;   // 選んでいる区画の中の「囲まれた所」を床に入れるか（部屋にする前に決める）
   let sheetZoom = '';   // 大きく出している図（図枠・段の位置のキー）。'' は全体
   const lset = state.lightSet || (state.lightSet = { room: 'all', use: '', item: 'e-dl100', lm: 800 });
   const wsel = new Set(), wpts = []; let wway = 'seg';
@@ -658,17 +747,85 @@ function stepRooms(ctx) {
     L.forEach(q => { const h0 = Math.min(q.g || med, med * 2); q.h = Math.max(0.03, Math.min(h0, isFinite(q.r) ? q.r / Math.max(1, wOf(q.s)) : h0)); delete q.g; delete q.r; });
     rtList = L; return rtList; };
   const textMarksOf = () => allTexts();
-  const faceMarks = () => { const a = r2marks() || outMarks(), b = p.drawing ? sheetMarks(p.drawing) : {}, h = handMarks(); if (!(Object.keys(a).length || Object.keys(b).length || Object.keys(h).length)) return null;
-    const o = { ...a, ...b, ...h };
+  let wallDimensionCache;
+  const wallDimensions = d => {
+    const lines = d.plan.segs || [], texts = d.src2?.texts;
+    if (wallDimensionCache?.lines !== lines || wallDimensionCache?.texts !== texts) {
+      wallDimensionCache = { lines, texts, keys: new Set(texts?.length ? verifiedDimensionLines(lines, texts).map(wallLineKey) : []) };
+    }
+    return wallDimensionCache.keys;
+  };
+  let dimensionCache;
+  const dimensionMarks = () => {
+    const d = p.drawing;
+    const faces = d?.plan?.faces, texts = d?.src2?.texts, sheets = d?.analysis?.sheets;
+    if (!faces || !texts) return {};
+    if (dimensionCache?.faces !== faces || dimensionCache?.texts !== texts || dimensionCache?.sheets !== sheets || dimensionCache?.updatedAt !== p.updatedAt) {
+      dimensionCache = { faces, texts, sheets, updatedAt: p.updatedAt,
+        marks: dimensionFaceMarks(faces, texts, d.fixtures || [], d.doors || [], d.plan.segs || [], sheets) };
+    }
+    return dimensionCache.marks;
+  };
+  const blockedDimension = id => dimensionMarks()[id]?.type === 'dimension-line' &&
+    !owner().has(id) && p.drawing.faceJoin?.[id] == null;
+  const blockedFace = (id, bounds) => ['sheet-boundary', 'sheet'].includes(bounds[id]?.type) || blockedDimension(id);
+  const faceMarks = () => { const a = r2marks() || outMarks(), b = p.drawing ? sheetMarks(p.drawing) : {}, h = handMarks(); 
+    const o = { ...dimensionMarks(), ...a, ...h, ...b };
+    for (const [id, mark] of Object.entries(dimensionMarks())) {
+      if (mark.type !== 'dimension-line') continue;
+      if (blockedDimension(+id) && !h[id]) o[id] = mark;
+      else if (o[id] === mark) delete o[id];
+    }
+    if (!Object.keys(o).length) return null;
     Object.keys(o).forEach(k => { if (o[k] && o[k].s === 'out' && TXT_TYPES.has(o[k].type)) o[k] = { ...o[k], hide: true }; });
     return o; };
   /* 区画のまとまりを決め直した部屋の広さ・周り・開口 */
   /* 区画のまとまりの広さ・周り。まとまりの中の穴（机などで切れてどの区画にも入らなかった所）も床の広さに足す（drawing.js の roomHoles） */
   const geoOf = (ids) => { const plan = p.drawing.plan, S = new Set(ids), F = ids.map(i => plan.faces.find(f => f.i === i)).filter(Boolean), g = groupGeom(F);
-    let h = { area: 0, runs: [] }; try { h = roomHoles(F, plan.faces.filter(f => !S.has(f.i)), plan.segs || [], fxList()); } catch (e) { console.warn('穴を数えられませんでした', e); }
-    return { area: Math.round((g.area + h.area) * 100) / 100, perim: g.perim, holes: h.area > 0 ? { area: h.area, cs: h.cs, runs: h.runs } : null }; };
-  const setGeo = (r) => { const g = geoOf(r.faces); r.area = r.noHoles && g.holes ? Math.round((g.area - g.holes.area) * 100) / 100 : g.area; r.perim = g.perim; if (g.holes) r.holes = g.holes; else delete r.holes; };
-  const regeo = (r) => { const plan = p.drawing.plan; setGeo(r); if (p.drawing.open) r.openRuns = roomOpenRuns(r.faces, plan, p.drawing.open); };
+    let h = { area: 0, runs: [] }; try {
+      // Count verified equipment footprints once and preserve confirmed floor outlines.
+      const roomFaces = F.filter(face => !face.floorOnly);
+      if (roomFaces.length && !roomFaces.some(face => face.areaFromOutline) &&
+          (roomFaces.length !== 1 || !roomFaces[0].recoveredOpen)) {
+        const others = plan.faces.filter(f => !S.has(f.i) || f.floorOnly).concat(roomFaces.flatMap(f => f.excludedStairs || []));
+        h = roomHoles(roomFaces, others, plan.segs || [], fxList());
+      }
+    } catch (e) { console.warn('穴を数えられませんでした', e); }
+    return { area: Math.round((g.area + h.area) * 100) / 100, perim: g.perim, walls: g.walls, holes: h.area > 0 ? { area: h.area, cs: h.cs, runs: h.runs } : null }; };
+  const wallOpeningsOf = (d, ids) => {
+    if (!d.open) return { openRuns: [], accepted: [] };
+    const candidates = roomOpeningCandidates(ids, d.plan, d.open);
+    const openRuns = candidates.map(({ ty, len }) => ({ ty, len }));
+    if (!d.src2 || !candidates.length || !candidates.some(run => run.ty === 'g' || !run.recovered)) return { openRuns, accepted: candidates };
+    const sheets = d.analysis?.sheets || [];
+    let evidence = { lines: d.plan.segs || [], texts: d.src2.texts || [], doors: d.doors || [] };
+    if (sheets.length) {
+      const selected = d.plan.faces.filter(face => ids.includes(face.i));
+      const scopes = selected.map(face => roomRegistrationSheet(face, sheets));
+      if (!scopes[0] || !scopes.every(scope => scope === scopes[0])) return { openRuns, accepted: candidates };
+      evidence = roomEvidenceInSheet(scopes[0], sheets, evidence.lines, evidence.texts, evidence.doors);
+    }
+    const { openRuns: verified, accepted, review } = verifyWallOpenings(candidates, evidence.lines, evidence.texts, evidence.doors);
+    return { openRuns: verified, accepted, ...(review.unresolved || review.backed || review.joinedDoors ? { wallOpeningReview: review } : {}) };
+  };
+  const takeoffOf = (d, faces, geo) => {
+    const { accepted, ...openings } = wallOpeningsOf(d, faces.map(face => face.i));
+    return { ...openings, takeoffZones: faces.map((face, index) => ({
+      id: face.i, no: face.no, area: face.area, perim: geo.walls[index], h: Number(face.ch) || 0,
+      ...(face.floorOnly ? { floorOnly: true } : {}),
+      openRuns: accepted.filter(run => run.faceId === face.i).map(({ ty, len }) => ({ ty, len }))
+    })) };
+  };
+  const regeo = r => {
+    const d = p.drawing, geo = geoOf(r.faces);
+    r.area = r.noHoles && geo.holes ? Math.round((geo.area - geo.holes.area) * 100) / 100 : geo.area;
+    r.perim = geo.perim;
+    if (geo.holes) r.holes = geo.holes;
+    else delete r.holes;
+    delete r.wallOpeningReview;
+    const faces = r.faces.map(id => d.plan.faces.find(face => face.i === id)).filter(Boolean);
+    Object.assign(r, takeoffOf(d, faces, geo));
+  };
   /* ある区画の隣の区画（接している長さがいちばん長い物）。辺の両側 20cm の点を調べる */
   /* ほかの区画を2つ以上中に含む区画（図枠の内側・建物の外まわり）。まとめ先にしない */
   const wrapsF = (f, F) => { if (!f.poly || f.poly.length < 3) return false; let k = 0; for (const o of F) { if (o !== f && o.area < f.area && pip(o.cx, o.cy, f.poly) && ++k >= 2) return true; } return false; };
@@ -753,21 +910,44 @@ function stepRooms(ctx) {
         <div class="chips">${`<span class="chip">はつり <b>${c.a}</b>㎡</span>` + (c.cut ? `<span class="chip">カッター <b>${c.cut}</b>m</span>` : '') + `<span class="chip">ガラ <b>${c.gara}</b>m³</span>` + (c.dig ? `<span class="chip">掘削 <b>${c.dig}</b>m³</span><span class="chip">残土 <b>${c.zando}</b>m³</span>` : '') + (c.back ? `<span class="chip">埋め戻し <b>${c.back}</b>m³</span>` : '')}</div></div>`; }).join('')}
       <div class="small muted">ここで入れた分は、③工事の明細に自動で入ります（変えると明細も変わります）。</div></div>`;
   };
+  let rescuePreview = null;
   const paintSel = () => {
     if (!p.drawing || !p.drawing.plan) return;
-    $$('#dwgMode button', body).forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+    const activeTool = body.querySelector('.dwg-active-tool');
+    activeTool.hidden = mode === 'room';
+    activeTool.querySelector('#dwgActiveTool').textContent = drawingToolNames.get(mode) || '';
+    body.querySelector('[data-act="selRest"]').hidden = mode !== 'room' || sel.size > 0;
+    body.querySelector('[data-act="dimensionReview"]').hidden = mode !== 'room' ||
+      !Object.values(faceMarks() || {}).some(mark => mark.type === 'dimension');
+    body.querySelectorAll('.dwg-tool-list [data-mode]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+    });
     /* 部屋を作るで区画を選んでいる間は、選んだ区画の中の「囲まれた所」（机・棚など）を先に見せる（部屋にした後で分かるのではなく、決める前に） */
     let selHoles = '';
-    if (mode === 'room' && sel.size) { const key = [...sel].sort((a, b) => a - b).join(','); if (key !== selGeoKey) { selGeoKey = key; selGeo = geoOf(withJoined([...sel])); }
-      if (selGeo && selGeo.holes && holesOn) { const cs = selGeo.holes.cs; selHoles = `<path d="${selGeo.holes.runs.map(q => `M${q[0]} ${-(q[2] + cs)}H${q[1]}V${-q[2]}H${q[0]}Z`).join('')}" fill="var(--accent)" fill-opacity=".35" stroke="none" pointer-events="none"/>`; } }
-    else { selGeoKey = ''; selGeo = null; }
-    if (view) { view.paint(); view.overlay(selHoles + sheetOverlay(p.drawing, view.lw, allTexts()) + demoOverlay() + placeOverlay() + (mode === 'meas' || addAt ? measOverlay() : '')); }
+    if (mode === 'room' && sel.size) {
+      const d = p.drawing, bounds = sheetMarks(d);
+      const ids = withJoined([...sel]).filter(id => !blockedFace(id, bounds));
+      const key = ids.join(',');
+      if (key !== selGeoKey || selGeo?.plan !== d.plan) {
+        selGeoKey = key;
+        const faces = ids.map(id => d.plan.faces.find(face => face.i === id)).filter(Boolean);
+        const geo = geoOf(ids);
+        selGeo = { ...geo, ...takeoffOf(d, faces, geo), plan: d.plan };
+      }
+      if (selGeo?.holes && holesOn) {
+        const cs = selGeo.holes.cs;
+        selHoles = `<path d="${selGeo.holes.runs.map(q => `M${q[0]} ${-(q[2] + cs)}H${q[1]}V${-q[2]}H${q[0]}Z`).join('')}" fill="var(--accent)" fill-opacity=".35" stroke="none" pointer-events="none"/>`;
+      }
+    } else { selGeoKey = ''; selGeo = null; }
+    const rescueOutline = mode === 'rescue' && rescuePreview && view
+      ? `<polygon points="${rescuePreview.map(([x, y]) => `${x},${-y}`).join(' ')}" fill="var(--accent)" fill-opacity=".16" stroke="var(--accent)" stroke-width="${view.lw * 4}" pointer-events="none"/>` : '';
+    if (view) { view.paint(); view.overlay(selHoles + rescueOutline + sheetOverlay(p.drawing, view.lw, allTexts()) + demoOverlay() + placeOverlay() + (mode === 'meas' || addAt ? measOverlay() : '')); }
     const demoBox = body.querySelector('#dwgDemo'); if (demoBox) demoBox.innerHTML = demoList();
     const fxBox = body.querySelector('#dwgFix'); if (fxBox) fxBox.innerHTML = fixSummary(p.drawing);
     if (mode !== 'room') {
       const bar = body.querySelector('#dwgBar');
       if (mode === 'wall') {
-        const len = wway === 'seg' ? [...wsel].reduce((a, i) => a + segLen(p.drawing.plan.segs[i]), 0) : wpts.reduce((a, q, i) => i ? a + Math.hypot(q[0] - wpts[i - 1][0], q[1] - wpts[i - 1][1]) : 0, 0);
+        const len = wway === 'seg' ? measuredWallLength([...wsel].map(i => p.drawing.plan.segs[i]).filter(Boolean)) : wpts.reduce((a, q, i) => i ? a + Math.hypot(q[0] - wpts[i - 1][0], q[1] - wpts[i - 1][1]) : 0, 0);
         const dh = planCH(p.drawing.plan) || opts().ceilH, M = masterItems(), ls = state.wallSet || (state.wallSet = { demo: 'w-dW-cloth', base: '', fin: '' });
         const sel = (id, list, cur, none) => `<select class="in" id="${id}" style="min-height:40px">${none ? `<option value="">${none}</option>` : ''}${list.map(i => `<option value="${esc(i.id)}" ${i.id === cur ? 'selected' : ''}>${esc(i.name)}${i.spec ? ' ' + esc(i.spec) : ''}（${yen(i.price)}/${esc(i.unit)}）</option>`).join('')}</select>`;
         const has = wway === 'seg' ? wsel.size > 0 : wpts.length > 1;
@@ -853,8 +1033,13 @@ function stepRooms(ctx) {
           ${P.length > 1 ? `<span class="pill acc" style="font-size:15px">長さ ${last.toFixed(3)} m</span>${meas.cont && P.length > 2 ? `<span class="pill info" style="font-size:15px">合計 ${total.toFixed(3)} m</span><span class="pill ok" style="font-size:15px">囲んだ広さ ${polyArea(P).toFixed(2)} ㎡</span><button class="btn sm primary" data-act="measFace" title="壁の線で囲まれていない部屋（広い事務室・つながった部屋など）を、タップした角で囲んで区画にします">${icon('plus')}この形を区画にする</button>` : ''}` : ''}
           <span class="spacer"></span><label class="row small muted" style="gap:6px"><input type="checkbox" data-meas-cont ${meas.cont ? 'checked' : ''} style="width:20px;height:20px">続けて測る（合計・囲んだ広さを出す。区画にもできます）</label>
           <button class="btn sm" data-act="measBack" title="最後に打った点だけ消します" ${P.length ? '' : 'disabled'}>${icon('undo')}1つ戻す</button><button class="btn sm" data-act="measFwd" title="「1つ戻す」で消した点を戻します" ${meas.redo.length ? '' : 'disabled'}>${icon('redo')}1つ進む</button><button class="btn sm" data-act="measClear">全部やり直す</button>`;
+      } else if (mode === 'furniture') {
+        bar.innerHTML = '<span class="small muted">家具が多い部屋の内側をタップして、2つの読み取りの輪郭を比較します。</span>';
+      } else if (mode === 'rescue') {
+        bar.innerHTML = '<span class="small muted">拾えなかった部屋の内側をタップしてください。別方式で壁線をつなぎ、閉じた輪郭を探します。</span>';
       } else {
         const fx = fxList();
+        const hint = addAt ? fixtureLabelAt(p.drawing.src2?.texts || [], fx, ...addAt) : null;
         const x = fx[fsel];
         const types = Object.entries(FIX_NAMES);
         bar.innerHTML = x ? `<b class="small">選んだ器具</b>
@@ -862,8 +1047,8 @@ function stepRooms(ctx) {
             <label class="row small muted" style="gap:6px">壁側<select class="in" data-fx="back" style="width:auto;min-height:40px"><option value="">—</option>${BACKS.map(([k, n]) => `<option value="${k}" ${x.back === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
             ${(x.t === 'toilet' || x.t === 'counter') ? `<button class="btn sm" data-act="fxFlip">コンセントを反対側へ${x.flip ? '（反対側にしています）' : ''}</button>` : ''}
             <button class="btn sm danger" data-act="fxDel">${icon('trash')}消す</button><button class="btn sm ghost" data-act="fxDone">選ぶのをやめる</button>`
-          : addAt ? `<b class="small">ここに器具を足す</b>
-            <select class="in" id="fxNewT" style="width:auto;min-height:40px">${types.filter(([k]) => FIX_SIZE[k]).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select>
+          : addAt ? `<b class="small">ここに器具を足す</b>${hint ? `<span class="small muted">近くの注記：${esc(hint.name)}。図形と位置を確認してください。</span>` : ''}
+            <select class="in" id="fxNewT" style="width:auto;min-height:40px">${types.filter(([k]) => FIX_SIZE[k]).map(([k, n]) => `<option value="${k}" ${hint?.type === k ? 'selected' : ''}>${n}</option>`).join('')}</select>
             <label class="row small muted" style="gap:6px">壁側<select class="in" id="fxNewB" style="width:auto;min-height:40px">${BACKS.map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select></label>
             <button class="btn sm primary" data-act="fxAdd">${icon('plus')}足す</button>${p.drawing.plan.faces.some(f => pip(addAt[0], addAt[1], f.poly)) ? `<button class="btn sm" data-act="fxVirtual">この区画をトイレにする</button>` : ''}<button class="btn sm ghost" data-act="fxDone">やめる</button>
             <span class="small muted" style="width:100%">「この区画をトイレにする」：便器が描いていないトイレに、扉の反対側の壁へ便器を置きます。</span>`
@@ -873,15 +1058,26 @@ function stepRooms(ctx) {
     }
     const own = owner();
     const fl = body.querySelector('#dwgFaces');
-    if (fl) fl.innerHTML = [...p.drawing.plan.faces].sort((a, b) => a.no - b.no).map(f => `<button data-face="${f.i}" class="${sel.has(f.i) ? 'on' : ''} ${own.has(f.i) && !sel.has(f.i) ? 'used' : ''}">区画${f.no}${f.name ? ' ' + esc(f.name) : ''} ${Math.round(f.area * 100) / 100}㎡</button>`).join('');
+    const bounds = sheetMarks(p.drawing);
+    if (fl) fl.innerHTML = p.drawing.plan.faces.filter(face => !blockedFace(face.i, bounds)).sort((a, b) => a.no - b.no).map(f => `<button data-face="${f.i}" class="${sel.has(f.i) ? 'on' : ''} ${own.has(f.i) && !sel.has(f.i) ? 'used' : ''}">区画${f.no}${f.name ? ' ' + esc(f.name) : ''} ${Math.round(f.area * 100) / 100}㎡</button>`).join('');
     const bar = body.querySelector('#dwgBar');
+    const pending = selGeo && { ...selGeo, shape: 'free', qty: 1,
+      area: Math.round((selGeo.area - (!holesOn && selGeo.holes ? selGeo.holes.area : 0)) * 100) / 100 };
+    const savedRoom = inspectedFace != null && !blockedFace(inspectedFace, bounds)
+      ? p.rooms.find(room => room.src === 'plan' && room.faces?.includes(inspectedFace)) : null;
+    const saved = savedRoom && displayedZones(savedRoom, p.drawing);
+    const savedZone = saved?.takeoffZones?.find(zone => zone.id === inspectedFace);
+    const quantityRows = pending ? zoneSurfaceRows(pending, opts())
+      : savedZone ? zoneSurfaceRows(saved, opts()).filter(row => row.no === savedZone.no) : [];
+    const quantities = pending && roomGeom(pending, opts());
+    const table = quantityRows.length ? `<div class="zone-scroll">${surfaceTable(quantityRows)}</div>` : '';
     if (bar) bar.innerHTML = sel.size
-      ? `<span class="small"><b>${sel.size} 区画</b>を選んでいます${selGeo ? `（床 ${Math.round((selGeo.area - (selGeo.holes && !holesOn ? selGeo.holes.area : 0)) * 100) / 100}㎡）` : ''}。続けてタップで足す・もう一度で外す。</span>${selGeo && selGeo.holes ? `<label class="row small" style="gap:6px;width:100%;cursor:pointer"><input type="checkbox" data-holes ${holesOn ? 'checked' : ''} style="width:20px;height:20px">中の机・棚などで囲まれた所 ${selGeo.holes.area}㎡ も床に入れる（図面で橙に塗った所）</label>` : ''}<span class="spacer"></span><button class="btn primary" data-act="mkOne">${icon('check')}終了：1部屋にする</button>${sel.size > 1 ? `<button class="btn" data-act="mkEach">1区画ずつ部屋にする</button>` : ''}<button class="btn" data-act="selSame" title="選んだ区画と同じ広さ・同じ周りの長さの区画（トイレのブースなど）を、まとめて選びます">同じ大きさの区画も選ぶ</button>${[...sel].some(i => own.has(i)) ? `<button class="btn" data-act="unassign">部屋から外す</button>` : ''}<button class="btn" data-act="faceJoin" title="棚や机で割れた小さい区画を、接している長さがいちばん長い隣の区画（部屋）の床に入れます">隣の部屋にまとめる</button><button class="btn" data-act="faceOff" title="部屋ではない所（表・家具・外など）を、灰色にして数えないようにします">区画ではない</button>${[...sel].some(i => (p.drawing.faceOff || {})[i] || (p.drawing.faceJoin || {})[i] != null) ? `<button class="btn" data-act="faceBack">元に戻す</button>` : ''}<button class="btn ghost" data-act="selClear">選ぶのをやめる</button>`
-      : `<span class="small muted">部屋にする区画を順番にタップして、選び終わったら「終了」。そのまま床・壁・天井の仕上げを決められます。</span><span class="spacer"></span><button class="btn sm" data-act="selRest">まだ部屋にしていない区画を全部選ぶ</button>`;
+      ? `<span class="small"><b>${sel.size} 区画</b>を選んでいます${quantities ? `（床 ${fmt(quantities.floor)}㎡・壁 ${fmt(quantities.wall)}㎡・天井 ${fmt(quantities.ceil)}㎡）` : ''}。</span>${quantityRows.length > 1 ? table : ''}${quantities && (!quantities.heights || quantities.standardZoneHeight) ? `<span class="small muted">標準天井高 ${fmt(opts().ceilH, 3)}m を使用</span>` : ''}${selGeo && selGeo.holes ? `<label class="row small" style="gap:6px;width:100%;cursor:pointer"><input type="checkbox" data-holes ${holesOn ? 'checked' : ''} style="width:20px;height:20px">中の机・棚などで囲まれた所 ${selGeo.holes.area}㎡ も床に入れる（図面で橙に塗った所）</label>` : ''}<span class="spacer"></span><button class="btn primary" data-act="mkOne">${icon('check')}部屋にする</button><details class="dwg-selection-tools"><summary class="btn">選択の操作</summary><div class="row">${sel.size > 1 ? `<button class="btn" data-act="mkEach">1区画ずつ部屋にする</button>` : ''}<button class="btn" data-act="selSame" title="選んだ区画と同じ広さ・同じ周りの長さの区画（トイレのブースなど）を、まとめて選びます">同じ大きさの区画も選ぶ</button>${[...sel].some(i => own.has(i)) ? `<button class="btn" data-act="unassign">部屋から外す</button>` : ''}<button class="btn" data-act="faceJoin" title="棚や机で割れた小さい区画を、接している長さがいちばん長い隣の区画（部屋）の床に入れます">隣の部屋にまとめる</button><button class="btn" data-act="faceOff" title="部屋ではない所（表・家具・外など）を、灰色にして数えないようにします">区画ではない</button>${[...sel].some(i => (p.drawing.faceOff || {})[i] || (p.drawing.faceJoin || {})[i] != null) ? `<button class="btn" data-act="faceBack">元に戻す</button>` : ''}<button class="btn ghost" data-act="selClear">選択を解除</button></div></details>`
+      : table || '<span class="small muted">区画をタップして部屋を選択</span>';
   };
   /* コンセントを器具に合わせて置く（自分で置いた物は残す）。「反対側へ」にした器具は器具の真ん中で反対側 */
-  const placeOutlets = () => {
-    const d = p.drawing, item = lset.out || 'e-cone';
+  const placeOutlets = (item = lset.out || 'e-cone') => {
+    const d = p.drawing;
     const pts = (d.fixtures || []).map(x => { const q = x.out || outFallback(x); if (!q || !x.flip || !x.b) return q; const hor = x.back === 'N' || x.back === 'S';
       return hor ? [r3(x.b[0] + x.b[2] - q[0]), q[1]] : [q[0], r3(x.b[1] + x.b[3] - q[1])]; }).filter(Boolean);
     d.outlets = (d.outlets || []).filter(o => !o.auto).concat(pts.map(q => ({ id: uid('O'), x: q[0], y: q[1], item, auto: true })));
@@ -967,53 +1163,361 @@ function stepRooms(ctx) {
     syncDemoLines(p); touch(p); draw(); toast(`${plan.faces.length} 部屋の間取りを図面にしました`);
     return true;
   } });
-  const makeRooms = each => {
-    const plan = p.drawing.plan;
-    const ids = [...sel];
+  function addManualFace(points, rescued = false, replace = null, recoveredOpen = []) {
+    const P = points.map(q => [r3(q[0]), r3(q[1])]); if (P.length < 3) return;
+    const area = r3(polyArea(P)); if (!(area > 0.05)) { toast('囲んだ広さが小さすぎます。角を3つ以上、ぐるっと一周するようにタップしてください', { bad: true }); return; }
+    const peri = r3(P.reduce((s, q, k) => { const n = P[(k + 1) % P.length]; return s + Math.hypot(n[0] - q[0], n[1] - q[1]); }, 0));
+    const old = p.drawing.plan, i = Math.max(-1, ...old.faces.map(f => f.i)) + 1, no = Math.max(0, ...old.faces.map(f => f.no || 0)) + 1;
+    const face = { i, no, name: '', area, peri, ch: 0, poly: P, cx: r3(P.reduce((s, q) => s + q[0], 0) / P.length), cy: r3(P.reduce((s, q) => s + q[1], 0) / P.length), hand: true, ...(rescued ? { rescued: true } : {}), ...(recoveredOpen.length ? { recoveredOpen } : {}) };
+    p.drawing.plan = { ...old, faces: [...old.faces, face] };
+    if (replace) p.drawing.faceOff = { ...p.drawing.faceOff, [replace.i]: true };
+    meas.pts = []; meas.redo = []; mode = 'room'; sel.clear(); sel.add(i);
+    touch(p); resetUndo(p); draw();   // 区画を足すと図面の線（plan）が変わる。plan は元に戻すの控えに写していないので、ここが境目
+    toast(`区画${no}（${fmt(area, 2)}㎡・周り ${fmt(peri, 2)}m）を足しました。選んであるので、そのまま「終了：1部屋にする」で部屋にできます（区画を足す前には「元に戻す」で戻せません）`, { ms: 6000 });
+    return;
+  }
+  let floorReviewActive = false;
+  const floorReviewOf = (d, ids, bounds = sheetMarks(d)) => {
+    if (ids.length !== 1 || withJoined(ids).length !== 1 || !d.src2?.texts?.length) return null;
+    const face = d.plan.faces.find(f => f.i === ids[0]);
+    if (!face?.poly?.length || face.recoveredOpen || d.faceOff?.[face.i] || d.faceJoin?.[face.i] != null ||
+        blockedFace(face.i, bounds) || bounds[face.i]?.type === 'sheet-overlap') return null;
+    const other = d.reader === 'v2' ? d.v1 : d.v2;
+    if (!other?.faces?.length) return null;
+    const scopes = (d.analysis?.sheets || []).filter(({ kind, box }) => kind !== 'table' && face.poly.every(([x, y]) =>
+      x > box[0] && x < box[2] && y > box[1] && y < box[3]));
+    if (scopes.length !== 1) return null;
+    const active = { faces: d.plan.faces, open: d.open, analysis: d.analysis };
+    const [standard, alternate] = d.reader === 'v2' ? [other, active] : [active, other];
+    const scope = scopes[0].box, segments = linesInSheet(d.plan.segs || [], scope);
+    const result = compareFloorReadings(face, standard, alternate, segments, d.src2.texts, scope);
+    if (!result) return null;
+    const previous = p.rooms.find(r => r.src === 'plan' && r.faces?.includes(face.i));
+    return !previous || previous.faces.length === 1 ? { ...result, activeFace: face, standard, alternate, segments, otherVariant: other, previous } : null;
+  };
+  const showFloorReview = async (d, review) => {
+    const { x, y } = review.room;
+    const total = (face, variant) => groupGeom([face]).area +
+      roomHoles([face], variant.faces.filter(f => f !== face), d.plan.segs || [], d.fixtures || []).area;
+    const before = total(review.original, review.standard), alternate = total(review.alternative, review.alternate);
+    const patchArea = patches => fmt(patches.reduce((sum, patch) => sum + patch.area, 0), 2);
+    return showTakeoffTrace({ x, y, title: `${review.room.t}の床の輪郭を確認`,
+      layers: [review.segments], layerLabels: ['元図面'],
+      existing: [review.original.poly, review.alternative.poly], candidate: review.points,
+      patches: [
+        ...review.furniture.map(({ poly }) => ({ poly, color: '#17875048' })),
+        ...review.stairs.map(({ poly }) => ({ poly, color: '#df932d77' })),
+        ...review.other.map(({ poly }) => ({ poly, color: '#777aa547' }))
+      ], legend: '青線は2つの読み取り、緑線は床の候補。緑塗りは家具の下、橙は階段を含む差分、灰色は壁際などの差分。',
+      summary: `標準 ${fmt(before, 2)}㎡、新しい読み取り ${fmt(alternate, 2)}㎡。階段を含む ${patchArea(review.stairs)}㎡ の差分を分け、家具の下 ${patchArea(review.furniture)}㎡ を補いました。緑の輪郭から計算した床の候補は ${fmt(review.area, 2)}㎡です。${review.previous ? '採用すると登録済みの部屋の数量を更新します。' : ''}`,
+      accept: true, acceptLabel: '照合した輪郭を使う', existingLabel: '表示中の輪郭を使う' });
+  };
+  const useReviewedFloor = (d, review) => {
+    const otherFace = review.activeFace === review.original ? review.alternative : review.original;
+    const faceReview = `${review.original.i}/${review.alternative.i}`;
+    const revised = face => ({ ...face, poly: review.points, area: review.area, peri: review.perim,
+      name: review.room.t, cx: review.room.x, cy: review.room.y, recoveredOpen: review.openings,
+      excludedStairs: review.stairs.map(({ poly }) => ({ poly })), faceReview });
+    d.plan = { ...d.plan, faces: d.plan.faces.map(face => face === review.activeFace ? revised(face) : face) };
+    review.otherVariant.faces = review.otherVariant.faces.map(face => face === otherFace ? revised(face) : face);
+    selGeoKey = '';
+    return d.plan;
+  };
+  let lastFloorPlan;
+  const autoReviewFloors = d => {
+    if (!d?.plan || d.plan === lastFloorPlan || !d.src2?.texts?.length || !d.v2?.faces?.length) return;
+    const before = d.plan, bounds = sheetMarks(d), protectedIds = protectedDrawingFaces(d);
+    for (const { i } of floorReadingFaces(before.faces, d.src2.texts)) {
+      if (protectedIds.has(i) || dimensionMarks()[i]?.side) continue;
+      const review = floorReviewOf(d, [i], bounds);
+      if (review?.automatic && !review.previous && ![review.original.i, review.alternative.i].some(id => protectedIds.has(id))) {
+        useReviewedFloor(d, review);
+      }
+    }
+    lastFloorPlan = d.plan;
+    if (d.plan !== before) { touch(p); rebaseUndo(p); }
+  };
+  const createPlanRooms = (groups, includeHoles = true, auto = false) => {
+    const d = p.drawing, plan = d.plan, byId = new Map(plan.faces.map(face => [face.i, face]));
+    const used = new Set(p.rooms.map(room => room.color));
+    const suggestedNames = (d.reader === 'v2' && d.analysis?.names) || {};
+    const made = [];
+    for (const ids of groups) {
+      const faces = ids.map(id => byId.get(id)).filter(Boolean);
+      if (!faces.length) continue;
+      const geo = geoOf(ids);
+      const names = [...new Set(faces.map(face => (auto && face.autoRoomName) || face.name || suggestedNames[face.i]).filter(Boolean))];
+      let color = 0;
+      while (used.has(color) && color < 99) color++;
+      if (color === 99) color = 0;
+      used.add(color);
+      const area = !includeHoles && geo.holes ? Math.round((geo.area - geo.holes.area) * 100) / 100 : geo.area;
+      made.push({ id: uid('r'), name: names.join('・') || `区画 ${faces.map(face => face.no).join('・')}`, shape: 'free', area,
+        perim: geo.perim, h: '', qty: 1, doors: 0, winCount: 0, windows: [], faces: ids, src: 'plan', color,
+        ...takeoffOf(d, faces, geo),
+        ...(geo.holes ? { holes: geo.holes, ...(!includeHoles ? { noHoles: true } : {}) } : {}) });
+    }
+    p.rooms.push(...made);
+    return made;
+  };
+  const registerImportedRooms = (d, groups) => {
+    if (!groups.length) return [];
+    const sheets = registrationSheets(d), byKey = new Map(sheets.map(sheet => [sheet.key, sheet]));
+    const bounds = sheetMarks(d), dimensions = dimensionMarks();
+    const owners = owner(), occupied = new Set([...owners.keys(), ...sel]);
+    const scopeById = new Map(d.plan.faces.map(face => [face.i, roomRegistrationSheet(face, sheets)]));
+    const candidates = d.plan.faces.filter(face => !face.hand && !face.floorOnly &&
+      (face.faceReview || face.autoRoomName || (face.officeRecovered && !face.officeBoundaryLabels?.length)) &&
+      !dimensions[face.i] && !d.analysis?.marks?.[face.i] && !d.faceOff?.[face.i] && d.faceJoin?.[face.i] == null &&
+      scopeById.get(face.i));
+    const pending = [], ready = [];
+    for (const group of groups) {
+      const available = group.filter(key => byKey.get(key)?.use);
+      const choices = candidates.filter(face => group.includes(scopeById.get(face.i).key));
+      if (!choices.length || [...occupied].some(id => group.includes(scopeById.get(id)?.key))) continue;
+      if (available.length !== 1) {
+        if (group.length > 1) pending.push(group);
+        continue;
+      }
+      const visible = choices.filter(face => scopeById.get(face.i).key === available[0] && !bounds[face.i]);
+      for (const face of visible) {
+        if (visible.some(other => other !== face && (pip(...faceInteriorPoint(other.poly), face.poly) ||
+            pip(...faceInteriorPoint(face.poly), other.poly)))) continue;
+        ready.push([face.i]);
+      }
+    }
+    if (pending.length) d.pendingRoomSheets = pending;
+    else delete d.pendingRoomSheets;
+    return createPlanRooms(ready, true, true);
+  };
+  const makeRooms = async each => {
+    if (floorReviewActive) return;
+    const drawing = p.drawing;
+    let plan = drawing.plan;
+    const bounds = sheetMarks(p.drawing);
+    const ids = [...sel].filter(i => !blockedFace(i, bounds));
+    if (!ids.length) { toast('拾い対象の区画が選ばれていません。「区画を探し直す」か「測る」で壁の内側を指定してください'); return; }
+    const dims = dimensionMarks();
+    const crossesWall = ids.some(i => dims[i]?.type === 'dimension' && dims[i].side);
+    if (crossesWall || ids.some(i => bounds[i]?.type === 'sheet-overlap')) {
+      const title = crossesWall ? '外壁をまたぐ可能性のある区画を登録しますか？' : '図の境界に近い区画を登録しますか？';
+      const ok = await ask(title, '表示中の輪郭が実際の工事範囲に沿っている場合に登録してください。外側が含まれている場合は「区画を探し直す」か「測る」を使ってください。', { ok: '確認して登録' });
+      if (!ok || p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
+    }
+    const floorReview = floorReviewOf(drawing, ids, bounds);
+    if (floorReview) {
+      let accepted = true;
+      if (!floorReview.automatic) {
+        floorReviewActive = true;
+        try { accepted = await showFloorReview(drawing, floorReview); }
+        catch (error) { toast(`床の輪郭を比較できませんでした。${error.message}`, { bad: true }); return; }
+        finally { floorReviewActive = false; }
+        if (!accepted || p.drawing !== drawing || drawing.plan !== plan || !body.isConnected || !sel.has(ids[0])) return;
+      }
+      if (accepted === true) {
+        if (floorReview.previous && !p.rooms.includes(floorReview.previous)) return;
+        plan = useReviewedFloor(drawing, floorReview);
+        resetUndo(p);
+        if (floorReview.previous) {
+          const room = floorReview.previous;
+          regeo(room); syncDemoLines(p); syncWaste(p);
+          sel.clear(); touch(p); draw();
+          toast(`「${room.name}」の床を ${fmt(room.area, 2)}㎡ に更新しました`);
+          return;
+        }
+      }
+    }
+    const registering = new Set(ids);
     /* 選んだ区画が別の部屋に入っていたら、その部屋から外す */
     p.rooms.forEach(r => {
       if (!r.faces) return;
-      const keep = r.faces.filter(i => !sel.has(i));
+      const keep = r.faces.filter(i => !registering.has(i));
       if (keep.length !== r.faces.length) {
         r.faces = keep;
-        if (keep.length) setGeo(r);
+        if (keep.length) regeo(r);
       }
     });
     p.rooms = p.rooms.filter(r => !(r.src === 'plan' && r.faces && !r.faces.length));
-    const used = new Set(p.rooms.map(r => r.color));
-    const nextColor = () => { for (let c = 0; c < 99; c++) if (!used.has(c)) { used.add(c); return c; } return 0; };
     const byNo = (a, b) => plan.faces.find(f => f.i === a).no - plan.faces.find(f => f.i === b).no;
-    const groups = (each ? ids.sort(byNo).map(i => [i]) : [ids.sort(byNo)]).map(g => withJoined(g));
-    const defCH = planCH(plan);
-    groups.forEach(g => {
-      const F = g.map(i => plan.faces.find(f => f.i === i)).filter(Boolean);
-      const geo = geoOf(g);
-      /* 新しい読み取りを選んだ図面では、名前の無い区画に「つないだ文字」からの名前の提案を使う */
-      const r2n = (p.drawing.reader === 'v2' && p.drawing.analysis && p.drawing.analysis.names) || {};
-      const names = [...new Set(F.map(f => f.name || r2n[f.i] || r2n[String(f.i)]).filter(Boolean))];
-      const chs = F.map(f => +f.ch || 0).filter(v => v > 0);
-      const runs = p.drawing.open ? roomOpenRuns(g, plan, p.drawing.open) : [];
-      p.rooms.push({ id: uid('r'), name: names.join('・') || `区画 ${F.map(f => f.no).join('・')}`, shape: 'free', area: geo.area, perim: geo.perim,
-        h: chs.length ? Math.max(...chs) : (defCH || ''), qty: 1, doors: 0, winCount: 0, windows: [], faces: g, src: 'plan', color: nextColor(), openRuns: runs, ...(geo.holes ? { holes: geo.holes, ...(holesOn ? {} : { noHoles: true }) } : {}) });
-      if (geo.holes && !holesOn) p.rooms[p.rooms.length - 1].area = Math.round((geo.area - geo.holes.area) * 100) / 100;
-    });
-    /* 区画を外した部屋の開口も決め直す */
-    if (p.drawing.open) p.rooms.forEach(r => { if (r.src === 'plan' && r.faces) r.openRuns = roomOpenRuns(r.faces, plan, p.drawing.open); });
-    const n = groups.length;
-    const made = p.rooms.slice(-n);
+    const groups = (each ? ids.sort(byNo).map(i => [i]) : [ids.sort(byNo)]).map(g => withJoined(g).filter(i => !blockedFace(i, bounds)));
+    const made = createPlanRooms(groups, holesOn);
+    const n = made.length;
     const od = made.reduce((s, r) => s + (r.openRuns || []).filter(x => x.ty === 'd').length, 0), og = made.reduce((s, r) => s + (r.openRuns || []).filter(x => x.ty !== 'd').length, 0);
     sel.clear(); touch(p); draw();
-    toast(od + og ? `${n} 部屋を作りました。図面のドア ${od} か所・開口 ${og} か所を壁の面積から引きました` : `${n} 部屋を作りました`, { ms: 5000 });
-    openRoomFin(p, made.map(r => r.id), { title: n > 1 ? `${n} 部屋の仕上げ（同じにする）` : `「${made[0].name}」の仕上げ`, onDone: () => { syncWaste(p); touch(p); draw(); } });
+    toast(od + og ? `${n} 部屋を作りました。図面のドア ${od} か所・開口 ${og} か所を壁の面積から引きました` : `${n} 部屋を作りました`, {
+      ms: 5000, action: '仕上げ', onAction: () => {
+        if (!body.isConnected || made.some(room => !p.rooms.includes(room))) return;
+        openRoomFin(p, made.map(r => r.id), { title: n > 1 ? `${n} 部屋の仕上げ（同じにする）` : `「${made[0].name}」の仕上げ`,
+          onDone: () => { syncWaste(p); touch(p); draw(); } });
+      }
+    });
   };
-  const draw = () => {
+  const startDrawingTool = tool => {
+    mode = tool;
+    inspectedFace = null;
+    psel = null; pfaces.clear(); psegs.clear(); fsel = -1; addAt = null;
+    cutA = null; linkSel = null; wsel.clear(); wpts.length = 0;
+    if (mode !== 'meas') { meas.pts = []; meas.redo = []; }
+    paintSel();
+  };
+  const protectedDrawingFaces = (d, includeRooms = true) => new Set([...(includeRooms ? owner().keys() : []), ...Object.keys(d.faceOff || {}).map(Number),
+    ...Object.keys(d.faceJoin || {}).map(Number), ...Object.values(d.faceJoin || {}).map(Number),
+    ...(d.lights || []).map(light => light.face), ...(d.places || []).flatMap(place => place.faces || []), ...sel]);
+  const setOfficePlan = (d, plan) => {
+    const analysis = analyzeFrame({ segs: d.src2.segs?.length ? d.src2.segs : plan.segs,
+      faces: plan.faces, texts: d.src2.texts, fixtures: d.fixtures || [], doors: d.doors || [] });
+    const ids = new Set(plan.faces.map(face => String(face.i)));
+    if (d.open) d.open = Object.fromEntries(Object.entries(d.open).filter(([id]) => ids.has(id)));
+    d.plan = plan;
+    d.analysis = analysis;
+  };
+  const officeReviewAt = (d, x, y) => {
+    if (d.reader === 'v2' || !d.v2?.faces?.length) return null;
+    const sheets = sheetsOf(d).filter(({ use, kind, box }) => use && kind !== 'table' &&
+      x > box[0] && x < box[2] && y > box[1] && y < box[3]);
+    if (sheets.length !== 1) return null;
+    const original = d.plan;
+    const plan = repairOfficeFaces(original, d.v2, sheets, d.src2?.texts,
+      protectedDrawingFaces(d, false), d.analysis?.marks, { reviewAt: [x, y] });
+    const candidate = plan !== original && plan.faces.find(face => face.officeRecovered && !original.faces.includes(face));
+    if (!candidate) return null;
+    const kept = new Set(plan.faces.filter(face => face !== candidate).map(face => face.i));
+    const replaced = original.faces.filter(face => !kept.has(face.i));
+    const replacedIds = new Set(replaced.map(face => face.i));
+    const rooms = p.rooms.filter(room => room.src === 'plan' && room.faces?.some(id => replacedIds.has(id)));
+    if (rooms.length > 1 || rooms[0]?.faces.some(id => !replacedIds.has(id))) return null;
+    return { original, plan, candidate, replaced, room: rooms[0], box: sheets[0].box };
+  };
+  const reviewOffice = async (d, { original, plan, candidate, replaced, room, box }, x, y) => {
+    if (rescuePreview) return;
+    const labels = candidate.officeBoundaryLabels;
+    const updateNote = room ? `。登録済みの「${room.name}」の数量も更新します` : '';
+    const warning = labels?.length ? `。壁際に ${labels.join('・')} の表記があります。見積の範囲に合うか線を確認してください` : '';
+    rescuePreview = candidate.poly;
+    try {
+      const accepted = await showTakeoffTrace({ x, y, title: '事務スペースの拾い直し',
+        layers: [linesInSheet(original.segs || [], box)], layerLabels: ['対象図の線'],
+        existing: replaced.map(face => face.poly), candidate: candidate.poly,
+        summary: `家具まわりで分かれた ${replaced.length} 区画を、壁に沿う ${fmt(candidate.area, 2)}㎡ の候補で置き換えます${updateNote}${warning}。`,
+        accept: true, acceptLabel: 'この輪郭を使う' });
+      if (!accepted || p.drawing !== d || d.plan !== original || !body.isConnected || (room && !p.rooms.includes(room))) return;
+      setOfficePlan(d, plan);
+      mode = 'room'; sel.clear(); selGeoKey = '';
+      if (room) {
+        room.faces = [candidate.i]; regeo(room); syncDemoLines(p); syncWaste(p);
+      } else sel.add(candidate.i);
+      touch(p); resetUndo(p); draw();
+      if (room) toast(`「${room.name}」の床を ${fmt(room.area, 2)}㎡ に更新しました`);
+    } catch (error) {
+      toast(`区画を拾い直せませんでした。${error.message}`, { bad: true });
+    } finally { rescuePreview = null; if (body.isConnected && mode === 'rescue') paintSel(); }
+  };
+  const prepareDrawing = () => {
     /* 解析の作りを直した後に開いた図面は、覚えておいた文字・線から解析を作り直す（読み直さなくても図の分け方・工事名称が出る） */
     { const d = p.drawing; if (d && d.plan && d.analysis && d.src2 && d.analysis.ver !== R2VER) { try {
+      const prevSheets = sheetsOf(d), oldUse = d.sheetUse || {};
       const mk = (faces, shapes) => analyzeFrame({ segs: d.src2.segs.length ? d.src2.segs : d.plan.segs, faces, texts: d.src2.texts, fixtures: d.fixtures || [], doors: d.src2.doors || [], shapes });
       if (d.reader === 'v2' && d.v1) { d.analysis = mk(d.plan.faces, true); d.v1.analysis = mk(d.v1.faces, false); }
       else { d.analysis = mk(d.plan.faces, false); if (d.v2 && d.v2.faces) d.v2.analysis = mk(d.v2.faces, true); }
+      const nextSheets = sheetsOf(d);
+      for (const sheet of nextSheets) {
+        if (!sheet.title || sheet.key in oldUse) continue;
+        const matches = prevSheets.filter(old => old.title === sheet.title && old.kind === sheet.kind);
+        if (matches.length === 1 && matches[0].key in oldUse) {
+          d.sheetUse = { ...d.sheetUse, [sheet.key]: oldUse[matches[0].key] };
+        }
+      }
       touch(p); rebaseUndo(p); } catch (e) { console.warn('解析を作り直せませんでした', e); } } }   // 自動で直しただけなので、元に戻すの控えには積まない
-    body.innerHTML = drawingCard(p) + `<div class="rooms">${p.rooms.map((r, i) => roomCard(r, i, p)).join('') || `<div class="card empty"><b>まだ部屋がありません</b>下のボタンで部屋を足してください。</div>`}</div>
+    const d = p.drawing;
+    const repair = (plan, analysis, protectedIds) => repairImportedFaces(plan, analysis?.sheets || [], d.src2,
+      d.doors || [], protectedIds);
+    if (d?.plan && d.src2?.detailSegs?.length && d.faceRepair !== 1) {
+      const protectedIds = new Set([...owner().keys(), ...Object.keys(d.faceOff || {}).map(Number),
+        ...Object.keys(d.faceJoin || {}).map(Number), ...Object.values(d.faceJoin || {}).map(Number)]);
+      d.plan = repair(d.plan, d.analysis, protectedIds);
+      const alternate = d.reader === 'v2' ? d.v1 : d.v2;
+      if (alternate?.faces) alternate.faces = repair({ ...d.plan, faces: alternate.faces }, alternate.analysis, protectedIds).faces;
+      d.faceRepair = 1;
+      touch(p); rebaseUndo(p);
+    }
+    if (d?.plan && d.doors?.length && d.doorSweepRepair !== 1 && d.src2) {
+      const protectedIds = protectedDrawingFaces(d);
+      const repair = (plan, analysis, open) => trimImportedDoorSweeps(plan, analysis?.sheets || [],
+        d.src2.texts || [], d.doors, open, protectedIds);
+      const before = d.plan, alternate = d.reader === 'v2' ? d.v1 : d.v2;
+      d.plan = repair(before, d.analysis, d.open);
+      const beforeAlternate = alternate?.faces;
+      if (beforeAlternate?.length) {
+        alternate.faces = repair({ ...d.plan, faces: beforeAlternate }, alternate.analysis, alternate.open).faces;
+      }
+      d.doorSweepRepair = 1;
+      if (before !== d.plan || beforeAlternate !== alternate?.faces) { touch(p); rebaseUndo(p); }
+    }
+    if (d?.plan && d.v2?.faces?.length && d.reader !== 'v2' && d.doorRoomRepair !== 1 && d.src2) {
+      const before = d.plan;
+      d.plan = recoverMissingDoorRooms(before, d.v2, d.analysis?.sheets || [], d.src2.texts || [],
+        d.doors || [], protectedDrawingFaces(d));
+      d.doorRoomRepair = 1;
+      if (d.plan !== before) { touch(p); rebaseUndo(p); }
+    }
+    if (d?.plan && d.doors?.length && d.reader !== 'v2' && d.doorAdjacentRepair !== 1 && d.src2) {
+      const before = d.plan;
+      d.plan = recoverAdjacentDoorZones(before, d.analysis?.sheets || [], d.src2.texts || [],
+        d.doors, d.v2?.faces || []);
+      d.doorAdjacentRepair = 1;
+      if (d.plan !== before) { touch(p); rebaseUndo(p); }
+    }
+    if (d?.plan && d.v2?.faces?.length && d.src2?.texts?.length && d.officeRepair !== 2 && d.reader !== 'v2') {
+      const plan = repairOfficeFaces(d.plan, d.v2, d.analysis?.sheets || [], d.src2.texts,
+        protectedDrawingFaces(d), d.analysis?.marks);
+      if (plan !== d.plan) {
+        setOfficePlan(d, plan);
+        const corrected = new Map(plan.faces.filter(face => face.officeSource != null).map(face => [face.officeSource, face]));
+        if (corrected.size) {
+          const faces = d.v2.faces.map(face => {
+            const match = corrected.get(face.i);
+            return match ? { ...match, i: face.i, no: face.no } : face;
+          });
+          const alternate = withoutContainedFurniture({ ...plan, faces }, d.v2.analysis?.sheets || [],
+            d.src2.texts, new Set(), d.v2.open, d.fixtures);
+          d.v2.faces = alternate.faces;
+        }
+        d.officeRepair = 2;
+        touch(p); rebaseUndo(p);
+      } else d.officeRepair = 2;
+    }
+    if (d?.plan && d.src2?.texts?.length && d.plan.furnitureChecked !== (d.reader || 'original')) {
+      const plan = withoutContainedFurniture(d.plan, d.analysis?.sheets || [], d.src2.texts,
+        protectedDrawingFaces(d), d.open, d.fixtures);
+      plan.furnitureChecked = d.reader || 'original';
+      if (plan !== d.plan) { setOfficePlan(d, plan); touch(p); rebaseUndo(p); }
+    }
+    if (d?.plan && d.src2 && d.floorAreaRepair !== 1) {
+      const before = d.plan, protectedIds = protectedDrawingFaces(d);
+      const alternate = d.reader === 'v2' ? d.v1 : d.v2;
+      const oldFaces = alternate?.faces;
+      d.plan = correctSupportedFloorAreas(before, d.analysis, d.src2.texts || [], protectedIds);
+      if (oldFaces?.length) alternate.faces = correctSupportedFloorAreas({ ...before, faces: oldFaces },
+        alternate.analysis, d.src2.texts || [], protectedIds).faces;
+      d.floorAreaRepair = 1;
+      if (d.plan !== before || alternate?.faces !== oldFaces) { touch(p); rebaseUndo(p); }
+    }
+    if (d?.plan && d.src2 && d.fixtures?.length && d.fixtureFloorRepair !== 1) {
+      const before = d.plan, alternate = d.reader === 'v2' ? d.v1 : d.v2;
+      const oldFaces = alternate?.faces;
+      d.plan = addFixtureFloorZones(before, d.analysis, d.fixtures, oldFaces);
+      if (oldFaces?.length) alternate.faces = addFixtureFloorZones({ ...before, faces: oldFaces },
+        alternate.analysis, d.fixtures, d.plan.faces).faces;
+      d.fixtureFloorRepair = 1;
+      if (d.plan !== before || alternate?.faces !== oldFaces) { touch(p); rebaseUndo(p); }
+    }
+    autoReviewFloors(d);
+    return d;
+  };
+  const draw = () => {
+    const d = prepareDrawing();
+    if (!d?.plan) dwgFs = false;
+    body.innerHTML = drawingCard(p, dwgFs) + `<div class="rooms">${p.rooms.map((r, i) => roomCard(r, i, p)).join('') || `<div class="card empty"><b>まだ部屋がありません</b>下のボタンで部屋を足してください。</div>`}</div>
       <div class="addbar" style="margin-top:12px"><button class="btn primary" id="addRoom">${icon('plus')}部屋を足す</button>
       </div>`;
     const keepV = view && view.keep ? view.keep() : keep0; keep0 = null;   // 描き直しても拡大・位置をそのままに（かつ「戻す・進むを押すと全体に戻る」）
@@ -1021,26 +1525,138 @@ function stepRooms(ctx) {
     /* 前の版で読み込んだ図面は、区画の番号を前のKAKUと同じ付け方に直す（部屋とのつながりは区画の i なので変わらない） */
     if (p.drawing && p.drawing.plan && p.drawing.plan.order !== 2) { orderFacesOf(p.drawing.plan); p.drawing.plan.order = 2; touch(p); rebaseUndo(p); }
     if (p.drawing && p.drawing.plan) {
+      const pickBounds = sheetMarks(p.drawing);
+      let officeGap = null;
+      const blockedPoint = (x, y) => {
+        const hits = p.drawing.plan.faces.filter(face => (blockedDimension(face.i) || pickBounds[face.i]?.type === 'sheet') && pip(x, y, face.poly));
+        const hit = hits.find(face => blockedDimension(face.i));
+        if (hit) return dimensionMarks()[hit.i].why;
+        return hits.length ? pickBounds[hits[0].i]?.why : '';
+      };
       view = planView(body.querySelector('#dwgView'), p.drawing.plan, {
+        pickFace: face => !blockedFace(face.i, pickBounds),
+        skipNearbyPick: (x, y) => {
+          if (blockedPoint(x, y)) return true;
+          officeGap = officeReviewAt(p.drawing, x, y);
+          return !!officeGap;
+        },
+        onEmptyTap: (x, y) => {
+          if (inspectedFace != null) { inspectedFace = null; paintSel(); }
+          const reason = blockedPoint(x, y);
+          if (reason) toast(reason);
+          else if (officeGap) {
+            const review = officeGap; officeGap = null;
+            reviewOffice(p.drawing, review, x, y);
+          }
+          else toast('この場所には区画が見つかりません', {
+            action: '区画を探し直す',
+            onAction: () => { if (body.isConnected && mode === 'room') startDrawingTool('rescue'); },
+            ms: 5000
+          });
+        },
         keep: keepV,
         selected: () => sel, owner, fixtures: fxList, bg: p.drawing.bg && p.sketch && p.sketch.img ? { ...p.sketch.img, s: p.drawing.bg.s } : null, fixSel: () => (mode === 'fix' ? fsel : -1), mode: () => mode, fixG: p.drawing.fixG || '', fixGd: p.drawing.fixGd || '',
-        extraTools: `<button class="iconbtn" data-act="dwgFs" title="${dwgFs ? '全画面をやめる' : '全画面で編集する'}" aria-label="${dwgFs ? '全画面をやめる' : '全画面で編集する'}">${icon(dwgFs ? 'shrink' : 'full')}</button>`,
+        extraTools: dwgFs ? '' : `<button class="iconbtn" data-act="dwgFs" title="全画面で編集する" aria-label="全画面で編集する">${icon('full')}</button>`,
         marks: () => faceMarks(),
         /* 部屋にした区画は、区画ごとの番号を消して、部屋に1つだけ名前と広さを出す（かつ「まとめたら細かい区画の数字消して真ん中にまとめた数字に」） */
         rooms: () => { const J = (p.drawing && p.drawing.faceJoin) || {}; return p.rooms.filter(r => r.src === 'plan' && (r.faces || []).length).map(r => {
           const fs = new Set(r.faces); Object.entries(J).forEach(([a, b]) => { if (fs.has(b)) fs.add(+a); });
           return { faces: [...fs], color: r.color, name: r.name || '部屋', area: r.area }; }); },
         dtexts: () => textMarksOf(faceMarks()),
-        onTap: (i, how) => { if (how && how.around && !sel.has(i) && !owner().has(i)) { const f = p.drawing.plan.faces.find(z => z.i === i); toast(`区画の無い所（机・棚などの所）を押したので、まわりの区画${f ? f.no : ''} を選びました`, { ms: 4000 }); }
+        onTap: (i, how) => {
+          if (blockedFace(i, pickBounds)) { toast(pickBounds[i]?.why || '寸法線の範囲を拾いから外しています'); return; }
+          if (how && how.around && !sel.has(i) && !owner().has(i)) { const f = p.drawing.plan.faces.find(z => z.i === i); toast(`区画の無い所（机・棚などの所）を押したので、まわりの区画${f ? f.no : ''} を選びました`, { ms: 4000 }); }
+          inspectedFace = i;
           if (!sel.has(i) && owner().has(i)) {
             /* もう部屋に入っている区画は、タップしただけでは選ばない（まとめた後に触ってしまっても崩れないように）。選び直す時は知らせのボタンで */
             const r = p.rooms.find(q => (q.faces || []).includes(i) || (q.faces || []).includes(joinRoot(i))), f = p.drawing.plan.faces.find(z => z.i === i);
-            toast(`区画${f ? f.no : ''} は部屋「${r ? r.name : ''}」に入っています。選び直す時は「選ぶ」を押してください`, { ms: 5000, action: '選ぶ', onAction: () => { sel.add(i); paintSel(); } }); return; }
+            paintSel();
+            toast(`区画${f ? f.no : ''} は部屋「${r ? r.name : ''}」に入っています。選び直す時は「選ぶ」を押してください`, { ms: 5000, action: '選ぶ', onAction: () => { if (body.isConnected && !blockedFace(i, sheetMarks(p.drawing))) { sel.add(i); paintSel(); } } }); return; }
           if (sel.has(i)) sel.delete(i); else { sel.add(i); const fm = faceMarks(), m = fm && (fm[i] || fm[String(i)]); if (m) toast((m.type === 'off' || m.type === 'join') ? m.why : (m.s === 'out' ? '部屋ではないと見ている区画です：' : '決めきれない区画です：') + m.why + '。部屋にする時は、このまま選んで進められます', { ms: 7000 }); } paintSel(); },
         onDragStart: (x, y, sc) => dragStart(x, y, sc),
         /* 虫めがねの吸い付き：測る・カッター・壁の範囲・照明の置き場所で、線の端や線の上に吸い付く */
         snap: (x, y, sc) => (mode === 'meas' || mode === 'cut' || (mode === 'wall' && wway === 'range')) ? snapPt(p.drawing.plan, x, y, sc * 40) : [x, y],
-        onPoint: (x, y, sc, lp) => {
+        onPoint: async (x, y, sc, lp) => {
+          if (mode === 'rescue' || mode === 'furniture') {
+            if (rescuePreview) return;
+            const drawing = p.drawing;
+            const plan = drawing.plan;
+            const containing = plan.faces.filter(face => face.poly?.length && pip(x, y, face.poly) &&
+              !drawing.faceOff?.[face.i] && !blockedFace(face.i, pickBounds))
+              .sort((a, b) => a.area - b.area)[0];
+            const allSheets = sheetsOf(drawing);
+            const sheets = allSheets.filter(sheet => sheet.use && sheet.kind !== 'table' &&
+              x >= sheet.box[0] && x <= sheet.box[2] && y >= sheet.box[1] && y <= sheet.box[3]);
+            const scope = sheets.find(sheet => sheet.key === sheetZoom) || (sheets.length === 1 ? sheets[0] : null);
+            if (allSheets.length && !scope) {
+              toast(sheets.length ? '図の範囲が重なっています。上の図名で対象を選んでください' : '使用する図の内側をタップしてください'); return;
+            }
+            if (mode === 'furniture') {
+              const alternate = drawing.reader === 'v2' ? drawing.v1 : drawing.v2;
+              const match = furnitureComparisonAt(plan.faces, alternate, x, y, scope?.box);
+              if (!match) { toast('この場所には比較できる区画が見つかりませんでした'); return; }
+              const { candidate, original, covered, crossing } = match;
+              const comparison = [`表示中 ${original ? fmt(original.area, 2) + '㎡' : '区画なし'}`,
+                `別の読み取り ${fmt(candidate.area, 2)}㎡`,
+                covered.length ? `候補内に元の区画 ${covered.length} 件` : '',
+                crossing.length ? `候補の境界をまたぐ元の区画 ${crossing.length} 件。壁の位置を確認してください` : ''].filter(Boolean).join(' · ');
+              rescuePreview = candidate.poly;
+              try {
+                await showTakeoffTrace({ x, y, layers: [linesInSheet(plan.segs || [], scope?.box)],
+                  layerLabels: ['CADの線'], existing: [...new Set([original, ...covered, ...crossing].filter(Boolean))].map(f => f.poly),
+                  candidate: candidate.poly, summary: comparison, title: '家具まわりの区画比較' });
+              } finally { rescuePreview = null; }
+              return;
+            }
+            const office = officeReviewAt(drawing, x, y);
+            if (office) return reviewOffice(drawing, office, x, y);
+            const scopedLines = linesInSheet(plan.segs || [], scope?.box);
+            const keyOfLine = line => line.slice(0, 4).join(',');
+            const dimensionKeys = new Set(verifiedDimensionLines(scopedLines, drawing.src2?.texts || []).map(keyOfLine));
+            const wallCandidates = scopedLines.filter(line => !dimensionKeys.has(keyOfLine(line)));
+            const evidence = scope && roomEvidenceInSheet(scope, allSheets, plan.segs || [], drawing.src2?.texts || [], drawing.doors || []);
+            const verifiedRoom = evidence?.doors.length
+              ? roomFromThresholds(classifyRoomLines(evidence.lines, evidence.texts, evidence.doors), x, y, scope.box) : null;
+            let result = verifiedRoom ? { ...verifiedRoom, candidate: verifiedRoom }
+              : graphRoomAt(wallCandidates, x, y, scope?.box);
+            let detailsRemoved = 0;
+            if (!result.candidate && drawing.src2?.detailSegs?.length) {
+              const detailKeys = new Set(drawing.src2.detailSegs.map(keyOfLine));
+              const reduced = wallCandidates.filter(line => !detailKeys.has(keyOfLine(line)));
+              if (reduced.length < wallCandidates.length) {
+                const retry = graphRoomAt(reduced, x, y, scope?.box);
+                if (retry.candidate) { result = retry; detailsRemoved = wallCandidates.length - reduced.length; }
+              }
+            }
+            const rectangle = result.candidate ? null : roomAtUnpickedPoint(wallCandidates, x, y);
+            const fallback = rectangle && (!scope || rectangle.every(([px, py]) =>
+              px >= scope.box[0] && px <= scope.box[2] && py >= scope.box[1] && py <= scope.box[3])) ? rectangle : null;
+            const corrected = verifiedRoom || (result.candidate
+              ? straightenDoorThresholds(result.candidate.points, drawing.doors || []) : null);
+            const points = corrected?.points || fallback;
+            const openings = corrected?.runs || [];
+            const counts = `対象図の線 ${scopedLines.length}本、寸法線を除外 ${scopedLines.length - wallCandidates.length}本、周辺 ${result.local}本、閉じた輪郭 ${result.faces ?? '未計算'}件`;
+            const area = points ? polyArea(points) : 0;
+            const canAdd = !!points && (!containing || (!owner().has(containing.i) && (area < containing.area * 0.85 || (openings.length > 0 && pip(containing.cx, containing.cy, points)))));
+            const method = verifiedRoom ? '敷居と壁線を使う区画エンジン'
+              : result.candidate ? '交点を使う区画エンジン' : '矩形の再探索';
+            const message = [counts, points ? `候補 ${fmt(area, 2)}㎡（${method}）` : '閉じた候補がありません',
+              containing ? `元の区画 ${fmt(containing.area, 2)}㎡` : '',
+              detailsRemoved ? '細かい線のグループを除外 ' + detailsRemoved + '本' : '',
+              openings.length ? '敷居で閉じ直した開口 ' + openings.map(run => Math.round(run.len * 1000) + 'mm').join('・') : '',
+              result.joins?.length ? `30mm以内の継ぎ目を ${result.joins.length} か所補完` : '',
+              canAdd && containing ? '追加すると元の区画を拾い対象から外します' : ''].filter(Boolean).join(' · ');
+            rescuePreview = points;
+            paintSel();
+            const layers = [scopedLines, wallCandidates, fallback ? wallCandidates : result.inputLines.map(l => [l.x1,l.y1,l.x2,l.y2])];
+            const layerLabels = ['対象図の線', '寸法線を除いた線', '区画エンジンに渡した線'];
+            const accepted = await showTakeoffTrace({ x, y, layers, layerLabels, joins: [...(result.joins || []), ...openings.map(run => ({x1:run.a[0],y1:run.a[1],x2:run.b[0],y2:run.b[1]}))], existing: containing?.poly, candidate: points, summary: message, accept: canAdd });
+            rescuePreview = null;
+            if (p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
+            if (accepted) addManualFace(points, true, containing, openings);
+            else paintSel();
+            return;
+          }
           const snapAt = (t) => lp ? [x, y] : snapPt(p.drawing.plan, x, y, t);
           if (mode === 'fix') {
             const k = fxList().findIndex(f => x >= f.b[0] - 0.03 && x <= f.b[2] + 0.03 && y >= f.b[1] - 0.03 && y <= f.b[3] + 0.03);
@@ -1126,7 +1742,8 @@ function stepRooms(ctx) {
           }
           if (mode === 'wall' && wway === 'range') { wpts.push(snapAt(sc * 44)); paintSel(); return; }
           if (mode === 'wall') {
-            const i = nearestSeg(p.drawing.plan, x, y, sc * 18);
+            const d = p.drawing, dimensions = wallDimensions(d);
+            const i = nearestSeg(d.plan, x, y, sc * 18, line => dimensions.has(wallLineKey(line)));
             if (i >= 0) { if (wsel.has(i)) wsel.delete(i); else wsel.add(i); paintSel(); }
             return;
           }
@@ -1155,13 +1772,19 @@ function stepRooms(ctx) {
     const fi = body.querySelector('#dwgFile');
     if (fi) fi.onchange = async e => {
       const files = [...e.target.files]; if (!files.length) return;
-      if (p.drawing && p.rooms.some(r => r.src === 'plan') && !(await ask('図面を読み直しますか？', '今の図面から作った部屋は残りますが、図面とのつながりは外れます。', { ok: '読み直す' }))) { e.target.value = ''; return; }
+      if (drawingImports.has(p.id)) {
+        e.target.value = '';
+        toast('この案件は図面を読み込み中です');
+        return;
+      }
+      drawingImports.add(p.id);
       const st = body.querySelector('#dwgStatus');
       /* 読み込み中の表示：くるくる（計算で画面が止まっていても回る）と、今どの段階か */
       const t0 = Date.now();
       const showStep = msg => { if (!st) return; st.innerHTML = `<span class="kspin" aria-hidden="true"></span><span>${esc(msg)}…</span><span class="muted">（${Math.round((Date.now() - t0) / 1000)}秒）</span><div class="small muted">大きい図面は少し時間がかかります。そのままお待ちください。</div>`; };
-      showStep('図面を読み込んでいます');
       try {
+        if (p.drawing && p.rooms.some(r => r.src === 'plan') && !(await ask('図面を読み直しますか？', '今の図面から作った部屋は残りますが、図面とのつながりは外れます。', { ok: '読み直す' }))) return;
+        showStep('図面を読み込んでいます');
         const cad = files.find(f => /\.(jww|jwc|dxf)$/i.test(f.name));
         let res;
         const pic = !cad && files.find(f => /^image\//.test(f.type) || /\.(png|jpe?g|heic|webp|gif)$/i.test(f.name));
@@ -1169,6 +1792,7 @@ function stepRooms(ctx) {
         if (cad) {
           /* 新しい読み取り・段階3：壁ではなさそうな線のまとまり（細かい線・寸法・表や図枠）を外して、区画を探し直した結果も一緒にもらう（別に覚えるだけ） */
           res = await readWithFixtures(cad, { step: showStep, regroup: (out, raw) => {
+            out.detailSegs = detailGroups(raw);
             try { const A1 = analyzeFrame({ segs: out.longSegs && out.longSegs.length ? out.longSegs : out.plan.segs, faces: out.plan.faces, texts: out.texts || [], fixtures: out.fixtures || [], doors: out.doorList || [] });
               const g = groupRoles({ segs: raw.segs, groups: raw.groups, texts: out.texts || [], regions: A1.regions });
               out.roles = {}; Object.keys(g.off).forEach(i => { const r = g.off[i], o = g.stats.find(x => x.gi === +i); out.roles[r] = (out.roles[r] || 0) + (o ? o.n : 0); });
@@ -1176,15 +1800,17 @@ function stepRooms(ctx) {
             } catch (e2) { console.warn('線の役割を見分けられませんでした', e2); return []; } } });
           orderFacesOf(res.plan); res.plan.order = 2;
         } else res = await importDrawing(files);
-        if (!res.plan || !res.plan.faces.length) { const msg = res.message || '部屋の区画が見つかりませんでした'; if (st) st.textContent = msg;
+        if (findProject(p.id) !== p) return;
+        if (!res.plan || (!res.plan.faces.length && !res.plan.segs?.length)) { const msg = res.message || '部屋の区画が見つかりませんでした'; if (st) st.textContent = msg;
           const img = !cad && files.find(f => /\.(pdf|png|jpe?g|heic|webp|gif)$/i.test(f.name) || /^image\/|pdf/.test(f.type));
           if (img && await ask('区画が見つかりませんでした', 'この図を下に敷いて、部屋の角をなぞって拾いますか？（写真・スキャンのPDFは、なぞって拾えます）', { ok: 'なぞって拾う' })) { openSk(img); return; }
           toast(msg, { bad: true }); return; }
+        const registerOnImport = !!cad && !p.drawing && !p.rooms.length && !p.history.length;
         p.rooms.forEach(r => { if (r.src === 'plan') { r.src = 'plan-old'; delete r.faces; } });
         p.drawing = { fileName: (cad ? [cad] : files).map(f => f.name).join('、'), at: Date.now(), plan: res.plan, fixtures: cad ? res.fixtures : null, open: cad ? res.open : null, doors: cad ? (res.doorList || []) : [], fixG: cad ? res.fixG : '', fixGd: cad ? res.fixGd : '' };
         /* 新しい読み取り（js/reader2）：図枠・表の印を作って覚えておく。今の読み取りの結果（区画・器具）は変えない。画面に出すのは「新しい読み取り」を選んだ時だけ */
         /* 解析を後で作り直せるように、文字・長い線・ドアを覚えておく（解析の作りを直した時、開いただけで新しい解析になる） */
-        if (cad) p.drawing.src2 = { texts: res.texts || [], segs: res.longSegs && res.longSegs.length ? res.longSegs : [], doors: res.doorList || [] };
+        if (cad) p.drawing.src2 = { texts: res.texts || [], segs: res.longSegs && res.longSegs.length ? res.longSegs : [], doors: res.doorList || [], detailSegs: res.detailSegs || [] };
         if (cad) { try { p.drawing.analysis = analyzeFrame({ segs: res.longSegs && res.longSegs.length ? res.longSegs : res.plan.segs, faces: res.plan.faces, texts: res.texts || [], fixtures: res.fixtures || [], doors: res.doorList || [] }); } catch (e2) { console.warn('新しい読み取りの解析に失敗', e2); } }
         if (cad && res.v2) { try { const P2 = { faces: res.v2.faces }; orderFacesOf(P2);
           /* 扉の無い開口は「区画の辺に壁の線が無い所」で決めるので、区画の形が壁の線に沿っていないと、辺のほとんどが開口になる。
@@ -1194,24 +1820,36 @@ function stepRooms(ctx) {
             const keep = f && g >= (Number(f.peri) || 0) * 0.3 ? (drop++, runs.filter(r => r.ty === 'd')) : runs; if (keep.length) op2[k] = keep; });
           /* 今の読み取りと同じ所を指している区画は、今の読み取りの数字（形・広さ・周り・開口）をそのまま使う（かつ「ほぼ同じじゃあかん」）。
              同じ所＝お互いの形の中の点がお互いの形の中にあり、広さの差が 5% 以内。探し直しで変わった所（机でまとまった所など）だけ新しい数字になる */
-          /* 形の中に必ず入る点（L字の区画は真ん中が形の外に出るので、横の線で切った一番広い所のまん中を使う） */
-          const inPt = (P) => { let ya = Infinity, yb = -Infinity; P.forEach(q => { ya = Math.min(ya, q[1]); yb = Math.max(yb, q[1]); }); let best = null, bw = -1;
-            for (let t = 1; t < 8; t++) { const y = ya + (yb - ya) * t / 8, xs = []; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j]; if ((a[1] > y) !== (b[1] > y)) xs.push(a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1])); }
-              xs.sort((u, v) => u - v); for (let k = 0; k + 1 < xs.length; k += 2) if (xs[k + 1] - xs[k] > bw) { bw = xs[k + 1] - xs[k]; best = [(xs[k] + xs[k + 1]) / 2, y]; } }
-            return best || [P[0][0], P[0][1]]; };
           let same = 0; const V1 = res.plan.faces || [], O1 = res.open || {}, used = new Set();
+          const roomLabels = roomLabelsForRegistration(res.texts || []);
           P2.faces.forEach(f2 => { if (!f2.poly || f2.poly.length < 3) return;
-            const q2 = inPt(f2.poly), f1 = V1.find(o => { if (used.has(o.i) || !o.poly || o.poly.length < 3 || Math.abs(o.area - f2.area) > Math.max(o.area, f2.area) * 0.05) return false; const q1 = inPt(o.poly); return pip(q1[0], q1[1], f2.poly) && pip(q2[0], q2[1], o.poly); });
+            const q2 = faceInteriorPoint(f2.poly), f1 = V1.find(o => { if (used.has(o.i) || !o.poly || o.poly.length < 3 || Math.abs(o.area - f2.area) > Math.max(o.area, f2.area) * 0.05) return false; const q1 = faceInteriorPoint(o.poly); return pip(q1[0], q1[1], f2.poly) && pip(q2[0], q2[1], o.poly); });
             if (!f1) return; used.add(f1.i); same++;
+            const roomName = confirmedRoomName(f1, f2, res.plan.segs || [], roomLabels);
+            if (roomName) {
+              f1.autoRoomName = f2.autoRoomName = roomName;
+              f1.faceReview = f2.faceReview = `${f1.i}/${f2.i}`;
+            }
             ['area', 'peri', 'poly', 'cx', 'cy', 'ch', 'name'].forEach(k => { if (f1[k] !== undefined) f2[k] = f1[k]; });
             if (f2.xc !== undefined) delete f2.xc;
             const k2 = String(f2.i), r1 = O1[String(f1.i)]; if (r1 && r1.length) op2[k2] = r1; else delete op2[k2]; });
           p.drawing.v2 = { faces: P2.faces, open: op2, openDrop: drop, same, roles: res.roles || {}, single: res.single || 0, analysis: analyzeFrame({ segs: res.longSegs && res.longSegs.length ? res.longSegs : res.plan.segs, faces: P2.faces, texts: res.texts || [], fixtures: res.fixtures || [], doors: res.doorList || [], shapes: true }) }; } catch (e2) { console.warn('探し直した区画の解析に失敗', e2); } }
-        sel.clear(); touch(p); draw();
-        toast(`区画を ${res.plan.faces.length} 個${cad ? `、器具を ${res.fixtures.filter(x => x.t !== 'other').length} 個` : ''}見つけました`);
+        sel.clear();
+        const drawing = prepareDrawing();
+        if (registerOnImport) resetUndo(p);
+        const added = registerOnImport ? registerImportedRooms(drawing, roomRegistrationSheetGroups(registrationSheets(drawing))) : [];
+        touch(p);
+        if (body.isConnected) draw();
+        else if (state.route?.name === 'project' && state.route.id === p.id && state.route.step === 2) go(location.hash);
+        if (added.length) toast(`図面から ${added.length} 部屋を登録しました`);
+        else if (drawing.pendingRoomSheets?.length) toast('同じ階の別案があります。使う図を選ぶと部屋を自動で登録します');
+        else toast(`区画を ${res.plan.faces.length} 個${cad ? `、器具を ${res.fixtures.filter(x => x.t !== 'other').length} 個` : ''}見つけました`);
       } catch (err) {
         if (st) st.textContent = '読み込めませんでした：' + err.message;
         toast('図面を読み込めませんでした：' + err.message, { bad: true });
+      } finally {
+        drawingImports.delete(p.id);
+        e.target.value = '';
       }
     };
     $('#addRoom').onclick = () => {
@@ -1230,27 +1868,55 @@ function stepRooms(ctx) {
       if (k === 's') { x.s = v.startsWith('-') ? -1 : 1; x.k = v === '-1w' ? 'wall' : v === '-1c' ? 'col' : undefined; } else x[k] = v === '' ? '' : Number(v); } }
     touch(p); refresh();
   });
+  const setDrawingUse = (changes, use) => {
+    const d = p.drawing;
+    d.sheetUse = { ...d.sheetUse, ...changes };
+    const availability = sheetMarks(d);
+    for (const id of sel) if (blockedFace(id, availability)) sel.delete(id);
+    const disabled = sheetsOf(d).filter(sheet => changes[sheet.key] === false);
+    const gone = (d.lights || []).filter(light => light.auto && !light.room && disabled.some(({ box }) =>
+      light.x >= box[0] && light.x <= box[2] && light.y >= box[1] && light.y <= box[3]));
+    if (gone.length) { d.lights = d.lights.filter(light => !gone.includes(light)); syncDemoLines(p); }
+    const added = registerImportedRooms(d, d.pendingRoomSheets || []);
+    touch(p); draw();
+    const message = added.length ? `図面から ${added.length} 部屋を登録しました` : use ? 'この図を使います' : 'この図の区画は使いません（灰色になります）';
+    if (!gone.length) { toast(message); return; }
+    toast(`${message}。使わない図の自動照明 ${gone.length} 台を消しました`, { ms: 6000, action: '照明を戻す', onAction: () => {
+      if (p.drawing !== d) return;
+      d.lights = [...(d.lights || []), ...gone]; syncDemoLines(p); touch(p); draw();
+    } });
+  };
   body.addEventListener('change', e => {
     if (e.target.matches('[data-holes]')) { holesOn = e.target.checked; paintSel(); return; }
-    if (e.target.matches('[data-sheet]')) {
-      const d = p.drawing; d.sheetUse = { ...(d.sheetUse || {}), [e.target.dataset.sheet]: e.target.checked };
-      /* 使わない図にした時は、その図の中に自動で並べた照明もすぐ消す（並べ直さなくても消えるように）。元に戻すで戻せる */
-      let gone = [];
-      if (!e.target.checked) { const sh = sheetsOf(d).find(x => x.key === e.target.dataset.sheet), b = sh && sh.box;
-        if (b) { const inB = x => x.x >= b[0] && x.x <= b[2] && x.y >= b[1] && x.y <= b[3]; gone = (d.lights || []).filter(x => x.auto && !x.room && inB(x)); if (gone.length) { d.lights = d.lights.filter(x => !gone.includes(x)); syncDemoLines(p); } } }
-      touch(p); draw();
-      if (gone.length) toast(`この図の区画は使いません（灰色になります）。この図の中に自動で並べた照明 ${gone.length} 台も消しました`, { ms: 6000, action: '照明を戻す', onAction: () => { d.lights = [...(d.lights || []), ...gone]; syncDemoLines(p); touch(p); draw(); } });
-      else toast(e.target.checked ? 'この図を使います' : 'この図の区画は使いません（灰色になります）'); return;
-    }
+    if (e.target.matches('[data-sheet]')) return setDrawingUse({ [e.target.dataset.sheet]: e.target.checked }, e.target.checked);
     if (e.target.matches('[data-reader2]')) {
       /* 入れる：表題欄・表の中の「器具」を「器具ではない」にする（元の種類は r2 に覚える）。外す：元の種類に戻す */
       const d = p.drawing, fxs = d.fixtures || [], on = e.target.checked;
       /* 探し直した区画がある図面は、区画ごと入れ替える（今までの区画は v1 に取っておく）。区画が変わるので、この図面から作った部屋のつながりは外す */
       const swap = on ? !!(d.v2 && !d.v1) : !!d.v1;
-      if (swap && p.rooms.some(r => r.src === 'plan') && !confirm('区画が入れ替わるので、この図面から作った部屋は残りますが、図面とのつながりは外れます。切り替えますか？')) { e.target.checked = !on; return; }
+      const target = swap ? (on ? d.v2 : d.v1) : null;
+      const reviewed = new Map((target?.faces || []).filter(face => face.faceReview).map(face => [face.faceReview, face]));
+      const equivalent = new Map();
+      for (const face of d.plan.faces) {
+        const match = reviewed.get(face.faceReview);
+        if (match && face.area === match.area && face.poly.length === match.poly.length &&
+            face.poly.every(([x, y], i) => x === match.poly[i][0] && y === match.poly[i][1])) equivalent.set(face.i, match.i);
+      }
+      const mapped = room => room.faces?.length && room.faces.every(id => equivalent.has(id));
+      if (swap && p.rooms.some(r => r.src === 'plan' && !mapped(r)) && !confirm('区画が入れ替わる部屋は残りますが、図面とのつながりは外れます。切り替えますか？')) { e.target.checked = !on; return; }
       if (!on) fxs.forEach(x => { if (x.r2) { if (x.t === 'other') x.t = x.r2; delete x.r2; } });
       if (swap) {
-        p.rooms.forEach(r => { if (r.src === 'plan') { r.src = 'plan-old'; delete r.faces; } }); sel.clear();
+        for (const room of p.rooms.filter(r => r.src === 'plan')) {
+          if (mapped(room)) {
+            room.faces = room.faces.map(id => equivalent.get(id));
+            for (const zone of room.takeoffZones || []) {
+              const face = target.faces.find(face => face.i === equivalent.get(zone.id));
+              if (face) Object.assign(zone, { id: face.i, no: face.no });
+            }
+          }
+          else { room.src = 'plan-old'; delete room.faces; }
+        }
+        sel.clear();
         /* 手で囲んで足した区画（hand）は、どちらの読み取りにも持って行く（切り替えで黙って消えないように） */
         const hands = d.plan.faces.filter(f => f.hand), withHand = F => F.filter(f => !f.hand).concat(hands);
         if (on) { d.v1 = { faces: d.plan.faces.filter(f => !f.hand), open: d.open, analysis: d.analysis }; d.plan = { ...d.plan, faces: withHand(d.v2.faces) }; d.open = d.v2.open; d.analysis = d.v2.analysis; }
@@ -1280,43 +1946,58 @@ function stepRooms(ctx) {
     const k = e.target.dataset.fx;
     if (k && fsel >= 0) { const x = fxList()[fsel]; if (!x) return; x[k] = e.target.value; x.edited = true; if (k === 'back' || k === 't') x.out = null; touch(p); paintSel(); }
   });
+  body.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    const tools = body.querySelector('.dwg-tools[open]');
+    if (!tools) return;
+    tools.open = false;
+    tools.querySelector('summary').focus();
+  });
   body.addEventListener('click', async e => {
     const fsb = e.target.closest('[data-act="dwgFs"]');
-    if (fsb) { dwgFs = !dwgFs; document.body.classList.toggle('dwg-fs-on', dwgFs); draw(); return; }
+    if (fsb) { dwgFs = !dwgFs; draw(); return; }
     const sz = e.target.closest('[data-sheetzoom]');
-    if (sz) { sheetZoom = sz.dataset.sheetzoom; const x = sheetsOf(p.drawing).find(q => q.key === sheetZoom); if (view && view.zoomTo) view.zoomTo(x ? x.box : null); return; }
+    if (sz) {
+      inspectedFace = null;
+      sheetZoom = sz.dataset.sheetzoom;
+      const d = p.drawing, pending = d.pendingRoomSheets?.find(group => group.includes(sheetZoom));
+      if (pending) setDrawingUse(Object.fromEntries(pending.map(key => [key, key === sheetZoom])), true);
+      const sheet = sheetsOf(d).find(q => q.key === sheetZoom);
+      view?.zoomTo(sheet?.box || null);
+      return;
+    }
     const mb = e.target.closest('[data-mode]');
+    const tools = e.target.closest('.dwg-tools');
+    const openTools = body.querySelector('.dwg-tools[open]');
+    if (openTools && !tools) openTools.open = false;
+    if (tools && e.target.closest('button[data-mode], button[data-act]')) {
+      tools.open = false;
+      tools.querySelector('summary').focus({ preventScroll: true });
+    }
     const ww = e.target.closest('[data-wway]');
     if (ww) { wway = ww.dataset.wway; wsel.clear(); wpts.length = 0; paintSel(); return; }
     const lt = e.target.closest('[data-ltool]');
     if (lt) { ltool = lt.dataset.ltool; linkSel = null; paintSel(); return; }
     const pw = e.target.closest('[data-pwhere]');
     if (pw) { pset.where = pw.dataset.pwhere; pfaces.clear(); psegs.clear(); psel = null; paintSel(); return; }
-    if (mb) { mode = mb.dataset.mode; psel = null; pfaces.clear(); psegs.clear(); fsel = -1; addAt = null; cutA = null; linkSel = null; wsel.clear(); wpts.length = 0; if (mode !== 'meas') { meas.pts = []; meas.redo = []; } paintSel(); return; }
+    if (mb) {
+      if (!tools) body.querySelector('.dwg-tools summary')?.focus({ preventScroll: true });
+      startDrawingTool(mb.dataset.mode);
+      return;
+    }
     const fb = e.target.closest('[data-face]');
-    if (fb) { const i = +fb.dataset.face; if (sel.has(i)) sel.delete(i); else sel.add(i); paintSel(); return; }
+    if (fb) { const i = +fb.dataset.face; inspectedFace = i; if (blockedFace(i, sheetMarks(p.drawing))) return; if (sel.has(i)) sel.delete(i); else sel.add(i); paintSel(); return; }
     const da = e.target.closest('[data-act]');
     if (da && !da.closest('[data-room]')) {
       const a = da.dataset.act;
+      if (a === 'sheetCompare') return openSheetCompare(sheetsOf(p.drawing), p.drawing.plan.segs, linesInSheet);
+      if (a === 'pdfCompare') return openPdfCompare();
       if (a === 'fixLines') return fixLinesDialog(p, () => {});
       if (a === 'r2name') { const v = (((p.drawing.analysis || {}).title || {}).project || [])[0]; if (v) { p.name = v; touch(p); refresh(); toast(`案件の名前を「${v}」にしました`); } return; }
       if (a === 'measClear') { meas.pts = []; meas.redo = []; paintSel(); return; }
       if (a === 'measBack') { const q = meas.pts.pop(); if (q) meas.redo.push(q); paintSel(); return; }
       if (a === 'measFwd') { const q = meas.redo.pop(); if (q) meas.pts.push(q); paintSel(); return; }   // 「1つ戻す」で消した点を1つ戻す（かつ「一つ進むボタンもよろしく」）
-      if (a === 'measFace') {
-        /* 壁の線で囲まれていなくて区画として拾えなかった部屋を、タップした角で囲んで区画にする（読み取りは変えない。図面に区画を1つ足すだけ）。
-         * 図面の中身（plan）は「元に戻す」が同じ物を指しているので、書き換えずに新しい入れ物に替える */
-        const P = meas.pts.map(q => [r3(q[0]), r3(q[1])]); if (P.length < 3) return;
-        const area = r3(polyArea(P)); if (!(area > 0.05)) { toast('囲んだ広さが小さすぎます。角を3つ以上、ぐるっと一周するようにタップしてください', { bad: true }); return; }
-        const peri = r3(P.reduce((s, q, k) => { const n = P[(k + 1) % P.length]; return s + Math.hypot(n[0] - q[0], n[1] - q[1]); }, 0));
-        const old = p.drawing.plan, i = Math.max(-1, ...old.faces.map(f => f.i)) + 1, no = Math.max(0, ...old.faces.map(f => f.no || 0)) + 1;
-        const face = { i, no, name: '', area, peri, ch: 0, poly: P, cx: r3(P.reduce((s, q) => s + q[0], 0) / P.length), cy: r3(P.reduce((s, q) => s + q[1], 0) / P.length), hand: true };
-        p.drawing.plan = { ...old, faces: [...old.faces, face] };
-        meas.pts = []; meas.redo = []; mode = 'room'; sel.clear(); sel.add(i);
-        touch(p); resetUndo(p); draw();   // 区画を足すと図面の線（plan）が変わる。plan は元に戻すの控えに写していないので、ここが境目
-        toast(`区画${no}（${fmt(area, 2)}㎡・周り ${fmt(peri, 2)}m）を足しました。選んであるので、そのまま「終了：1部屋にする」で部屋にできます（区画を足す前には「元に戻す」で戻せません）`, { ms: 6000 });
-        return;
-      }
+      if (a === 'measFace') return addManualFace(meas.pts);
       if (a && a[0] === 'p' && /^p(Add|Del|DelItem|DelOne|Rot|SelNone|SelClear)$/.test(a)) {
         const d = p.drawing; d.places = d.places || [];
         const redo = () => { syncDemoLines(p); touch(p); paintSel(); }, was = d.places.slice(), undo = msg => toast(msg, { action: '元に戻す', onAction: () => { d.places = was; redo(); } });
@@ -1360,39 +2041,65 @@ function stepRooms(ctx) {
         lset.pitch = Math.max(0.9, Math.min(6, Number($('#lPitch', body).value) || 2));
         const withOut = !!da.dataset.out;
         const d = p.drawing, pr = p.rooms.filter(r => r.src === 'plan'), own = owner();
+        if (lightingJobs.has(d)) { toast('照明を並べています…'); return; }
+        const plan = d.plan, sheetUse = d.sheetUse, settings = { ...lset };
         /* 並べる所：部屋（部屋の区画をまとめて）と、部屋にしていない区画（0.6㎡以上） */
         let groups;
         /* 部屋にしていない区画のうち、照明を並べない所：
            ほかの区画を2つ以上中に含む区画（図面の枠の内側・建物の外まわり。並べると図面じゅうが照明で埋まる）、
            図面の表・表題欄と見た区画（新しい読み取りの解析で「除外」の物） */
-        const marks = { ...((d.analysis && d.analysis.marks) || {}), ...sheetMarks(d), ...handMarks() };
+        const marks = { ...((d.analysis && d.analysis.marks) || {}), ...faceMarks() };
         const wraps = (f) => { if (!f.poly || f.poly.length < 3) return false; let k = 0; for (const o of d.plan.faces) { if (o !== f && o.area < f.area && pip(o.cx, o.cy, f.poly) && ++k >= 2) return true; } return false; };
         let skipped = 0;
-        const freeFaces = lset.room !== 'faces' ? [] : d.plan.faces.filter(f => !own.has(f.i) && f.area >= 0.6).filter(f => { const m = marks[f.i] || marks[String(f.i)]; if ((m && m.s === 'out') || wraps(f)) { skipped++; return false; } return !(p.drawing.faceJoin && p.drawing.faceJoin[f.i] != null); });
+        const freeFaces = lset.room !== 'faces' ? [] : d.plan.faces.filter(f => !own.has(f.i) && f.area >= 0.6).filter(f => { const m = marks[f.i] || marks[String(f.i)]; if ((m && (m.s === 'out' || m.type === 'dimension' || m.type === 'sheet-overlap')) || wraps(f)) { skipped++; return false; } return !(p.drawing.faceJoin && p.drawing.faceJoin[f.i] != null); });
         if (lset.room === 'faces') groups = [...pr.map(r => ({ r, faces: r.faces || [] })), ...freeFaces.map(f => ({ r: null, faces: [f.i] }))];
         else groups = pr.filter(r => lset.room === 'all' || r.id === lset.room).map(r => ({ r, faces: r.faces || [] }));
+        groups = groups.map(group => ({ ...group,
+          faces: group.faces.filter(i => !['sheet-boundary', 'sheet-overlap'].includes(marks[i]?.type)) }))
+          .filter(group => group.faces.length);
         const facesOf = new Set(groups.flatMap(g => g.faces));
         const skipSet = new Set(lset.room !== 'faces' ? [] : d.plan.faces.filter(f => !own.has(f.i) && f.area >= 0.6 && !freeFaces.includes(f)).map(f => f.i));
-        d.lights = (d.lights || []).filter(x => x.room ? !groups.some(g => g.r && g.r.id === x.room) : !(x.auto && skipSet.has(x.face)) && !d.plan.faces.some(f => facesOf.has(f.i) && pip(x.x, x.y, f.poly)));
-        let n = 0;
-        (async () => {
+        lightingJobs.add(d);
+        da.disabled = true;
+        const additions = [];
+        try {
           toast('照明を並べています…');
           for (const g of groups) {
-            if (g.r) { g.r.lightUse = lset.use; g.r.lightLm = lset.lm; }
-            const ch = (g.r && Number(g.r.h)) || planCH(d.plan) || opts().ceilH;
-            const faces = g.faces.map(i => d.plan.faces.find(z => z.i === i)).filter(Boolean);
-            const res = await oldFaceLights(faces, d.fixtures, { base: lset.use ? lset.pitch : pitchFor(ch, lset.pitch), need: f => lset.use ? needCount(f.poly, ch, lset.use, lset.lm) : 0 });
-            res.forEach(o => o.pts.forEach(q => { d.lights.push({ id: uid('L'), x: q[0], y: q[1], item: lset.item, room: g.r ? g.r.id : null, face: g.r ? undefined : o.i, auto: true }); n++; }));
+            const ch = (g.r && Number(g.r.h)) || planCH(plan) || opts().ceilH;
+            const faces = g.faces.map(i => plan.faces.find(z => z.i === i)).filter(Boolean);
+            const res = await oldFaceLights(faces, d.fixtures, {
+              base: settings.use ? settings.pitch : pitchFor(ch, settings.pitch),
+              need: f => settings.use ? needCount(f.poly, ch, settings.use, settings.lm) : 0
+            });
+            for (const face of res) for (const [x, y] of face.pts) additions.push({
+              id: uid('L'), x, y, item: settings.item, room: g.r ? g.r.id : null,
+              face: g.r ? undefined : face.i, auto: true
+            });
           }
-          const no = withOut ? placeOutlets() : 0;
-          syncDemoLines(p); touch(p); paintSel(); toast(`照明 ${n} 台${withOut ? `・コンセント ${no} 個` : ''}を並べました。スイッチと配線も明細に入れました${skipped ? `（図面の枠・表・使わない図など ${skipped} か所には並べていません）` : ''}`, { ms: 4000 });
-        })().catch(e => showError(e));
+          if (findProject(p.id) !== p || p.drawing !== d || d.plan !== plan || d.sheetUse !== sheetUse ||
+              groups.some(group => group.r && !p.rooms.includes(group.r))) return;
+          const keep = (d.lights || []).filter(light => light.room
+            ? !groups.some(group => group.r && group.r.id === light.room)
+            : !(light.auto && skipSet.has(light.face)) &&
+              !plan.faces.some(face => facesOf.has(face.i) && pip(light.x, light.y, face.poly)));
+          d.lights = [...keep, ...additions];
+          for (const { r } of groups) if (r) { r.lightUse = settings.use; r.lightLm = settings.lm; }
+          const no = withOut ? placeOutlets(settings.out || 'e-cone') : 0;
+          syncDemoLines(p); touch(p);
+          if (body.isConnected) paintSel();
+          toast(`照明 ${additions.length} 台${withOut ? `・コンセント ${no} 個` : ''}を並べました。スイッチと配線も明細に入れました${skipped ? `（図面の枠・表・使わない図など ${skipped} か所には並べていません）` : ''}`, { ms: 4000 });
+        } catch (error) {
+          showError(error.message || String(error));
+        } finally {
+          lightingJobs.delete(d);
+          da.disabled = false;
+        }
         return;
       }
       if (a === 'cutCancel') { cutA = null; paintSel(); return; }
       if (a === 'wallAdd') {
         const segs = wway === 'seg' ? [...wsel] : null, pts = wway === 'range' ? wpts.map(q => [r3(q[0]), r3(q[1])]) : null;
-        const len = segs ? segs.reduce((s2, i) => s2 + segLen(p.drawing.plan.segs[i]), 0) : pts.reduce((s2, q, i) => i ? s2 + Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]) : 0, 0);
+        const len = segs ? measuredWallLength(segs.map(i => p.drawing.plan.segs[i]).filter(Boolean)) : pts.reduce((s2, q, i) => i ? s2 + Math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]) : 0, 0);
         if (!(len > 0)) return;
         const h = Number($('#wH', body).value) || opts().ceilH, open = Math.max(0, Number($('#wOpen', body).value) || 0);
         const itemId = $('#wItem', body).value, baseId = $('#wBase', body).value, finId = $('#wFin', body).value, name = $('#wName', body).value.trim(), room = $('#wRoom', body).value, more = $('#wMore', body).value;
@@ -1441,7 +2148,7 @@ function stepRooms(ctx) {
       if (a === 'unassign') {
         const plan = p.drawing.plan, ids = new Set([...sel]);
         p.rooms.forEach(r => { if (!r.faces || !r.faces.some(i => ids.has(i))) return; r.faces = r.faces.filter(i => !ids.has(i));
-          if (r.faces.length) { setGeo(r); if (p.drawing.open) r.openRuns = roomOpenRuns(r.faces, plan, p.drawing.open);
+          if (r.faces.length) { regeo(r);
             if (/^区画 [\d・]+$/.test(r.name || '')) r.name = `区画 ${r.faces.map(i => (plan.faces.find(f => f.i === i) || {}).no).sort((x, y) => x - y).join('・')}`; } });
         const empty = p.rooms.filter(r => r.src === 'plan' && r.faces && !r.faces.length).map(r => r.id);
         p.rooms = p.rooms.filter(r => !empty.includes(r.id));
@@ -1491,13 +2198,23 @@ function stepRooms(ctx) {
       }
       if (a === 'mkOne') return makeRooms(false);
       if (a === 'mkEach') return makeRooms(true);
+      if (a === 'dimensionReview') {
+        const marks = faceMarks() || {}, own = owner();
+        sel.clear();
+        p.drawing.plan.faces.forEach(f => {
+          if (marks[f.i]?.type === 'dimension' && !own.has(f.i)) sel.add(f.i);
+        });
+        paintSel();
+        toast('寸法線の候補を ' + sel.size + ' 件選びました。不要な区画は「区画ではない」で外せます');
+        return;
+      }
       if (a === 'selClear') { sel.clear(); paintSel(); return; }
-      if (a === 'lMakeAll') { const own = owner(), mk = faceMarks() || {}; p.drawing.plan.faces.forEach(f => { if (!own.has(f.i) && !mk[f.i]) sel.add(f.i); }); return makeRooms(true); }
+      if (a === 'lMakeAll') { const own = owner(), mk = faceMarks() || {}; p.drawing.plan.faces.forEach(f => { if (!f.floorOnly && !own.has(f.i) && !mk[f.i]) sel.add(f.i); }); return makeRooms(true); }
       if (a === 'selSame') {
         /* 選んだ区画と同じ大きさ（面積も周りの長さも 2% 以内か 0.02 以内）の、まだ部屋にしていない区画を足す。トイレのブースなどをまとめて選ぶ */
-        const own = owner(), F = p.drawing.plan.faces, base = [...sel].map(i => F.find(f => f.i === i)).filter(Boolean);
+        const own = owner(), F = p.drawing.plan.faces, boundary = sheetMarks(p.drawing), base = [...sel].map(i => F.find(f => f.i === i)).filter(Boolean);
         const near = (x, y) => Math.abs(x - y) <= Math.max(0.02, Math.abs(y) * 0.02);
-        let k = 0; F.forEach(f => { if (sel.has(f.i) || own.has(f.i)) return; if (base.some(b => near(f.area, b.area) && near(f.peri, b.peri))) { sel.add(f.i); k++; } });
+        let k = 0; F.forEach(f => { if (sel.has(f.i) || own.has(f.i) || blockedFace(f.i, boundary)) return; if (base.some(b => near(f.area, b.area) && near(f.peri, b.peri))) { sel.add(f.i); k++; } });
         paintSel(); toast(k ? `同じ大きさの区画を ${k} 個足しました（全部で ${sel.size} 区画）` : '同じ大きさで、まだ部屋にしていない区画はありませんでした'); return;
       }
       if (a === 'selRest') { const own = owner(), mk = faceMarks() || {}; p.drawing.plan.faces.forEach(f => { if (!own.has(f.i) && !mk[f.i]) sel.add(f.i); }); paintSel(); return; }
@@ -1510,7 +2227,8 @@ function stepRooms(ctx) {
     }
     const card = e.target.closest('[data-room]'); if (!card) return;
     const r = p.rooms.find(x => x.id === card.dataset.room); if (!r) return;
-    if (e.target.matches('[data-open-toggle]')) { r.openOff = !e.target.checked; touch(p); refresh(); return; }
+    if (e.target.matches('[data-gap-review]')) { r.doorlessOpenOff = e.target.checked; touch(p); draw(); return; }
+    if (e.target.matches('[data-open-toggle]')) { r.openOff = !e.target.checked; touch(p); draw(); return; }
     const sh = e.target.closest('[data-shape]');
     if (sh) {
       r.shape = sh.dataset.shape;
@@ -1595,7 +2313,7 @@ function stepLines(ctx) {
   const { p, body, refresh } = ctx;
   const draw = () => {
     body.innerHTML = `
-      <div class="addbar" style="margin-bottom:12px"><button class="btn primary" data-act="pick">${icon('list')}一覧から選ぶ</button><button class="btn" data-act="free">${icon('plus')}自由に入れる</button>
+      <div class="addbar" style="margin-bottom:12px"><button class="btn primary" data-act="pick">${icon('list')}一覧から選ぶ</button><button class="btn" data-act="free">${icon('plus')}自由に入れる</button><button class="btn" data-act="workSet">${icon('layers')}工事セット</button><button class="btn" data-act="rollLayout">床材の割付</button>
         <span class="spacer"></span><span class="pill">行 <b data-out="linecount"></b></span><span class="pill acc">小計 <b data-out="subtotal"></b></span></div>
       <div class="lines">${p.lines.map(l => lineCard(l, p.rooms, p.lines)).join('') || `<div class="card empty"><b>まだ工事の品目がありません</b>「一覧から選ぶ」で、床・壁・天井の仕上げや解体などを選んでください。</div>`}</div>
       ${p.lines.length > 3 ? `<div class="addbar" style="margin-top:12px"><button class="btn primary" data-act="pick">${icon('list')}一覧から選ぶ</button><button class="btn" data-act="free">${icon('plus')}自由に入れる</button></div>` : ''}`;
@@ -1645,6 +2363,18 @@ function stepLines(ctx) {
     }
     const a = e.target.closest('[data-act]'); if (!a) return;
     if (a.dataset.act === 'pick') return openPicker(p, draw);
+    if (a.dataset.act === 'rollLayout') return openRollLayout(p.rooms.length === 1 && p.rooms[0].shape !== 'free' ? p.rooms[0] : null);
+    if (a.dataset.act === 'workSet') return openWallSet(p, masterItems(), {
+      makeLine: (item, rooms) => ({ ...masterLine(item), basis: { measure: 'wall', rooms }, qty: '' }),
+      quantity: line => lineQty(line, p.rooms, opts(), p.lines),
+      apply: lines => {
+        lines.forEach(line => { line.id = uid('l'); });
+        p.lines.push(...lines);
+        syncWaste(p);
+        touch(p); draw();
+        toast(`壁クロス貼替の明細を ${lines.length} 行追加しました`);
+      }
+    });
     if (a.dataset.act === 'free') {
       p.lines.push({ id: uid('l'), name: '', spec: '', unit: '式', kind: 'other', qty: 1, price: '', cost: '', loss: '', sheet: 0, basis: null, cat: '' });
       touch(p); draw();
@@ -1690,6 +2420,11 @@ function pickRooms(p, l) {
   });
 }
 
+function masterLine(item) {
+  return { itemId: item.id, name: item.name, spec: item.spec || '', unit: item.unit, kind: item.kind || 'mat',
+    price: item.price || '', cost: '', loss: '', sheet: item.sheet || 0, cat: item.custom ? 'custom' : item.cat };
+}
+
 export function openPicker(p, after) {
   const items = masterItems();
   const cats = categories();
@@ -1716,7 +2451,7 @@ export function openPicker(p, after) {
     const b = e.target.closest('.pick'); if (!b) return;
     const it = items.find(i => i.id === b.dataset.id); if (!it) return;
     const auto = it.measure && it.measure !== 'manual';
-    const line = { id: uid('l'), itemId: it.id, name: it.name, spec: it.spec || '', unit: it.unit, kind: it.kind || 'mat', price: it.price || '', cost: '', loss: '', sheet: it.sheet || 0, cat: it.custom ? 'custom' : it.cat, qty: auto ? '' : 1, basis: auto ? { measure: it.measure, rooms: 'all' } : null };
+    const line = { id: uid('l'), ...masterLine(it), qty: auto ? '' : 1, basis: auto ? { measure: it.measure, rooms: 'all' } : null };
     if (it.pipe) {
       const sys = sysOptions(it.pipe)[0];
       Object.assign(line, { pipe: { ...it.pipe }, applyLoss: true, loss: PIPE_LOSS, qty: '', pipeSet: { sys, many: 1, hoon: sys === 'h' } });
@@ -1857,14 +2592,18 @@ async function cadExport(p) {
       G.texts.push({ s: r.name, x: cx, y: cy + 0.18, h: 4.5, deg: 0, layer: 2 }, { s: (Number(r.area) || 0).toFixed(2) + '㎡', x: cx, y: cy - 0.22, h: 3, deg: 0, layer: 2 });
     });
   }
+  const outlineCount = addRoomOutlines(G, d.plan.faces || [], p.rooms.filter(r => r.src === 'plan'));
   const base = (p.name || '間取り').replace(/[\\/:*?"<>|]/g, '_');
   const ch = await new Promise(res => {
-    const m = modal({ title: 'JWW・DXF で書き出す', body: `<p class="small muted" style="margin:0">壁の線・寸法・部屋の名前と面積を書き出します（文字は Shift_JIS）。JWW は縮尺 1/50 です。</p>`,
+    const m = modal({ title: 'JWW・DXF で書き出す', body: `<p class="small muted" style="margin:0">壁の線・寸法・部屋名・面積を書き出します。登録した区画の輪郭 ${outlineCount} 線は別レイヤーに収録します（文字は Shift_JIS）。JWW は縮尺 1/50 です。</p>`,
       foot: `<button class="btn" data-fmt="dxf">DXF</button><button class="btn primary" data-fmt="jww">JWW</button>`, onClose: () => res('') });
     m.el.querySelectorAll('[data-fmt]').forEach(b => { b.onclick = () => { res(b.dataset.fmt); m.el.remove(); }; });
   });
   if (!ch) return;
   const u8 = ch === 'jww' ? jwwBytes(G, 50) : dxfBytes(G);
+  if (ch === 'dxf' && !checkDxfLines(u8, G.lines).ok) {
+    toast('DXFを書き出した後の検査で線の座標・本数・レイヤーに違いがありました', { bad: true }); return;
+  }
   await share(new Blob([u8], { type: ch === 'jww' ? 'application/octet-stream' : 'application/dxf' }), base + '.' + ch);
   toast(`${ch.toUpperCase()} を書き出しました`);
 }

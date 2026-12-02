@@ -350,3 +350,27 @@ test('検算：壁ごとに入れた分（wallOff）と板物の枚数切り上�
   assert.equal(totals(pb).subtotal, 5796);
   assert.deepEqual(check(pb).filter(x => x.level === 'error'), []);
 });
+
+test('CAD zones use their own wall heights and show the adjustment to saved room totals', async () => {
+  const { zoneSurfaceRows, netQty } = await import('../js/calc.js');
+  const zones = [
+    { no: 1, area: 12, perim: 10, h: 2.4, openRuns: [{ ty: 'd', len: 0.8 }] },
+    { no: 2, area: 9, perim: 9, h: 3, openRuns: [{ ty: 'g', len: 1 }] }
+  ];
+  const room = { id: 'r-cad', shape: 'free', area: 21.25, perim: 19, qty: 1, takeoffZones: zones,
+    openRuns: zones.flatMap(zone => zone.openRuns), windows: [{ w: 1000, h: 1000, n: 1 }] };
+  const qty = roomGeom(room);
+  assert.equal(qty.floor, 21.25);
+  assert.equal(qty.ceil, 21.25);
+  assert.equal(qty.wall, 45.4);
+  assert.deepEqual(qty.heights, [2.4, 3]);
+  assert.equal(netQty({ cat: 'wall', basis: { measure: 'wall', rooms: [room.id] } }, [room]), 45.4);
+  assert.deepEqual(zoneSurfaceRows(room).map(({ no, floor, wall, ceil }) => [no, floor, wall, ceil]),
+    [[1, 12, 22.4, 12], [2, 9, 24, 9], [undefined, 0.25, -1, 0.25]]);
+  assert.equal(roomGeom({ ...room, openOff: true }).wall, 50);
+  assert.equal(roomGeom({ ...room, doorlessOpenOff: true }).wall, 48.4);
+  assert.equal(roomGeom({ ...room, h: 2.5 }).wall, 42.4);
+  assert.equal(roomGeom({ ...room, qty: 2 }).wall, 90.8);
+  assert.equal(roomGeom({ ...room, takeoffZones: undefined }).wall, 40.6);
+  assert.equal(roomGeom({ ...room, perim: 20 }).wall, 43);
+});

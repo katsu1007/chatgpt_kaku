@@ -28,12 +28,24 @@ export function getReader() {
   return readerPromise;
 }
 
+// Imports and lighting share an iframe whose CAD state is mutable.
+let readerQueue = Promise.resolve();
+function throughReader(task) {
+  const current = readerQueue.then(task);
+  readerQueue = current.catch(() => {});
+  return current;
+}
+
 const wait = (fn, ms) => new Promise(res => { const t0 = Date.now(); const t = setInterval(() => { let v; try { v = fn(); } catch (e) { v = null; } if (v || Date.now() - t0 > ms) { clearInterval(t); res(v); } }, 100); });
 
 /* JWW・DXF を読んで、図面（区画）・器具・ドア・開口を返す。
  * 前のKAKUの変数（KAKU_plan・current・data など）は let で宣言されていて window から見えないので、
  * 前のKAKUの中で式を評価して読み書きする（W.eval） */
-export async function readWithFixtures(file, opt = {}) {
+export function readWithFixtures(file, opt = {}) {
+  return throughReader(() => readWithFixturesNow(file, opt));
+}
+
+async function readWithFixturesNow(file, opt) {
   /* 進み具合を画面に出す（opt.step）。出した後、画面が描き直せるように少しだけ待つ */
   const step = async msg => { if (!opt.step) return; try { opt.step(msg); } catch (e) { /* 表示だけなので続ける */ }
     await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0))); };
@@ -147,22 +159,47 @@ export const FIX_WORDS = { toilet: ['便器', 'トイレ'], urinal: ['小便器'
 
 /* 部屋（区画の組み合わせ）の、壁から引く開口。前のKAKUと同じ決め方：
  * 部屋の中の境目（となりの区画も同じ部屋）は数えない。ドアは幅×高さ（2.0m、天井が低い時は天井高−5cm）、扉の無い開口は幅×天井高 */
-export function roomOpenRuns(faceIds, plan, open) {
+export function roomOpeningCandidates(faceIds, plan, open) {
   const pip = (x, y, poly) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
   const out = [];
-  faceIds.forEach(i => (open[i] || []).forEach(run => {
-    const mx = (run.a[0] + run.b[0]) / 2, my = (run.a[1] + run.b[1]) / 2;
-    const inner = [0.1, 0.2, 0.35].some(o => { const x = mx + run.n[0] * o, y = my + run.n[1] * o; return faceIds.some(j => { if (j === i) return false; const f = plan.faces.find(z => z.i === j); return f && pip(x, y, f.poly); }); });
-    if (!inner) out.push({ ty: run.ty, len: run.len });
-  }));
+  faceIds.forEach(i => {
+    const face = plan.faces.find(face => face.i === i);
+    (face?.recoveredOpen || open?.[i] || []).forEach(run => {
+      if (!run.a || !run.b || !run.n) return;
+      const mx = (run.a[0] + run.b[0]) / 2, my = (run.a[1] + run.b[1]) / 2;
+      const inner = faceIds.some(j => {
+        if (j === i) return false;
+        const other = plan.faces.find(face => face.i === j);
+        if (!other?.poly?.length || ![0.1, 0.2, 0.35].some(offset =>
+          pip(mx + run.n[0] * offset, my + run.n[1] * offset, other.poly))) return false;
+        if (![face, other].every(zone => zone?.recoveredOpen && !zone.officeRecovered)) return true;
+        // Parallel CAD faces with thickness represent two wall surfaces. For
+        // vector-derived rooms, suppress the opening only on a shared edge.
+        return other.poly.some(([x, y], index) => {
+          const [a, b] = other.poly[(index + 1) % other.poly.length], dx = a - x, dy = b - y;
+          const t = Math.max(0, Math.min(1, ((mx - x) * dx + (my - y) * dy) / (dx * dx + dy * dy || 1)));
+          return Math.hypot(x + t * dx - mx, y + t * dy - my) <= 0.012;
+        });
+      });
+      if (!inner) out.push({ ...run, faceId: i, recovered: !!face?.recoveredOpen && !face.officeRecovered });
+    });
+  });
   return out;
+}
+
+export function roomOpenRuns(faceIds, plan, open) {
+  return roomOpeningCandidates(faceIds, plan, open).map(({ ty, len }) => ({ ty, len }));
 }
 
 /* 照明の自動配置：前のKAKUの並べ方（壁から60cm＋均等割り、細い所は器具の先との真ん中に一列、列そろえ、欠き込み・斜めの壁の手直し）を
  * そのまま使う。前のKAKUで何度も確かめてきた並び方を、作り直してずらさないため。
  * faces: [{i, poly}]、fixtures: 図面の器具（細い通路の真ん中を決めるのに使う）
  * pitchOf(face, pitch): 照度が足りない時に間隔を詰めるかどうかを決める（need を返す）。戻り値は面ごとの点 */
-export async function oldFaceLights(faces, fixtures, { base = 2, need = () => 0 } = {}) {
+export function oldFaceLights(faces, fixtures, options) {
+  return throughReader(() => oldFaceLightsNow(faces, fixtures, options));
+}
+
+async function oldFaceLightsNow(faces, fixtures, { base = 2, need = () => 0 } = {}) {
   const W = await getReader();
   W.__kxFx = (fixtures || []).filter(x => x && x.b).map(x => ({ t: oldType(x.t), b: x.b.slice() }));
   const keep = W.eval('KAKU_fix');

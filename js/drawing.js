@@ -35,7 +35,7 @@ export async function importDrawing(files) {
   const eng = await getEngine();
   const res = await eng.importFiles(files);
   const P = eng.plan();
-  if (!P || !P.faces || !P.faces.length) {
+  if (!P || !P.faces || (!P.faces.length && !P.segs?.length)) {
     return { plan: null, message: (res && res.message) || '部屋の区画が見つかりませんでした' };
   }
   const plan = {
@@ -61,6 +61,27 @@ export function orderFaces(P) {
   P.faces = order;
 }
 
+// A vertex average can land outside a concave room. Find the center of
+// the widest interior horizontal interval instead.
+export function faceInteriorPoint(points) {
+  const ys = points.map(([, y]) => y);
+  const bottom = Math.min(...ys), top = Math.max(...ys);
+  let best = points[0], widest = 0;
+  for (let row = 1; row < 8; row++) {
+    const y = bottom + (top - bottom) * row / 8, xs = [];
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const a = points[i], b = points[j];
+      if ((a[1] > y) !== (b[1] > y)) xs.push(a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
+    }
+    xs.sort((a, b) => a - b);
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      const width = xs[i + 1] - xs[i];
+      if (width > widest) { widest = width; best = [(xs[i] + xs[i + 1]) / 2, y]; }
+    }
+  }
+  return best;
+}
+
 /* 図面に書いてある天井高（面積の一番広い天井高） */
 export function planCH(plan) {
   if (!plan || !plan.faces) return 0;
@@ -74,21 +95,23 @@ export function planCH(plan) {
 /* いくつかの区画を1部屋にまとめた時の面積と周長（前のKAKUの KAKU_groupGeom と同じ計算：
  * 面積は合計、周長は外まわり＝各区画の周長の合計 − 向かい合って接している辺の長さ×2） */
 export function groupGeom(faces) {
-  const r2 = v => Math.round((+v || 0) * 100) / 100;
-  let area = 0, peri = 0;
-  faces.forEach(f => { area += f.area; peri += f.peri; });
+  const r2 = v => Math.round((+v || 0) * 100 + 1e-8) / 100;
+  const area = faces.reduce((sum, face) => sum + (Number(face.area) || 0), 0);
   const ccw = P => { let a = 0; for (let k = 0; k < P.length; k++) { const p = P[k], q = P[(k + 1) % P.length]; a += p[0] * q[1] - q[0] * p[1]; } return a < 0 ? P.slice().reverse() : P; };
-  const E = faces.map(f => { const P = ccw(f.poly); return P.map((p, k) => [p, P[(k + 1) % P.length]]); });
-  let shared = 0;
+  const E = faces.map(f => { const P = f.floorOnly ? [] : ccw(f.poly); return P.map((p, k) => [p, P[(k + 1) % P.length]]); });
+  const shared = faces.map(() => 0);
   for (let a = 0; a < E.length; a++) for (let b = a + 1; b < E.length; b++) E[a].forEach(([p, q]) => E[b].forEach(([u, v]) => {
     const dx = q[0] - p[0], dy = q[1] - p[1], L = Math.hypot(dx, dy); if (L < 1e-6) return;
     const ex = dx / L, ey = dy / L; const ux = v[0] - u[0], uy = v[1] - u[1], L2 = Math.hypot(ux, uy); if (L2 < 1e-6) return;
     if (Math.abs(ex * uy / L2 - ey * ux / L2) > 0.02) return; if (ex * ux + ey * uy >= 0) return;
-    if (ex * (u[1] - p[1]) - ey * (u[0] - p[0]) > 0.005) return; const dist = Math.abs((u[0] - p[0]) * ey - (u[1] - p[1]) * ex); if (dist > 0.04) return;
+    if (ex * (u[1] - p[1]) - ey * (u[0] - p[0]) > 0.005) return; const dist = Math.abs((u[0] - p[0]) * ey - (u[1] - p[1]) * ex);
+    const vector = [faces[a], faces[b]].every(face => face.recoveredOpen && !face.officeRecovered);
+    if (dist > (vector ? 0.012 : 0.04)) return;
     const t1 = (u[0] - p[0]) * ex + (u[1] - p[1]) * ey, t2 = (v[0] - p[0]) * ex + (v[1] - p[1]) * ey;
-    const ov = Math.min(L, Math.max(t1, t2)) - Math.max(0, Math.min(t1, t2)); if (ov > 0) shared += ov;
+    const ov = Math.min(L, Math.max(t1, t2)) - Math.max(0, Math.min(t1, t2)); if (ov > 0) { shared[a] += ov; shared[b] += ov; }
   }));
-  return { area: r2(area), perim: r2(Math.max(0, peri - 2 * shared)) };
+  const walls = faces.map((face, i) => Math.max(0, (Number(face.peri) || 0) - shared[i]));
+  return { area: r2(area), perim: r2(walls.reduce((a, b) => a + b, 0)), walls };
 }
 
 /* 部屋にした区画のまとまりの中の「穴」（机・椅子・棚などで切れて、どの区画にも入らなかった所）を、床として数える（かつ「黒いところも床判定にしたい」）。

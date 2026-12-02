@@ -4,6 +4,7 @@ const DB_NAME = 'kaku_generation';
 const DB_VER = 1;
 export const DATA_VERSION = 1;
 const OLD_KEY = 'kaku-generation-v1';
+const NATIVE_DELETION = 'nativeProjectsDeleted';
 
 /* iPhoneアプリ（KAKU.ipa）の中で動いている時：保存のたびに全部をアプリのファイルにも書く（kakuDB）。
  * 起動の時にアプリが前回の中身を window.__kakuDB に入れてくれる。
@@ -35,9 +36,27 @@ function open() {
       if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
     };
-    rq.onsuccess = () => resolve(rq.result);
-    rq.onerror = () => { if (NATIVE) { memDB(); resolve(null); return; } reject(new Error('保存場所を開けませんでした：' + (rq.error && rq.error.message))); };
-    rq.onblocked = () => reject(new Error('別のタブでKAKUが開いています。ほかのタブを閉じてください。'));
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      reject(new Error('端末内の保存データを開く処理が時間切れになりました。'));
+    }, 6500);
+    rq.onsuccess = () => {
+      clearTimeout(timer);
+      if (expired) rq.result.close();
+      else resolve(rq.result);
+    };
+    rq.onerror = () => {
+      clearTimeout(timer);
+      if (expired) return;
+      if (NATIVE) { memDB(); resolve(null); return; }
+      reject(new Error('保存場所を開けませんでした：' + (rq.error && rq.error.message)));
+    };
+    rq.onblocked = () => {
+      clearTimeout(timer);
+      expired = true;
+      reject(new Error('別のタブでKAKUが開いています。ほかのタブを閉じてください。'));
+    };
   }).then(db => {
     /* ほかのタブが新しい版の保存場所を開こうとした時・閉じられた時は、次の保存で開き直す */
     if (db) { db.onversionchange = () => { try { db.close(); } catch (e) {} dbp = null; }; db.onclose = () => { dbp = null; }; }
@@ -55,15 +74,16 @@ function memStore(name) {
     openCursor: () => { const it = [...M.entries()]; let i = 0; const c = { result: null }; const step = () => setTimeout(() => { c.result = i < it.length ? { key: it[i][0], value: it[i][1], continue: () => { i++; step(); } } : null; c.onsuccess && c.onsuccess(); }); step(); return c; }
   };
 }
-function tx(store, mode, fn) {
-  return open().then(db => !db ? Promise.resolve(fn(memStore(store))).then(r => { if (mode === 'readwrite') mirror(); return r; }) : new Promise((resolve, reject) => {
-    const t = db.transaction(store, mode);
+function tx(store, mode, fn, extraStore) {
+  return open().then(db => !db ? Promise.resolve(fn(memStore(store), extraStore && memStore(extraStore))).then(r => { if (mode === 'readwrite') mirror(); return r; }) : new Promise((resolve, reject) => {
+    const t = db.transaction(extraStore ? [store, extraStore] : store, mode);
     const s = t.objectStore(store);
     let result;
-    Promise.resolve(fn(s)).then(r => { result = r; }, reject);
     t.oncomplete = () => { if (mode === 'readwrite') mirror(); resolve(result); };
     t.onerror = () => reject(new Error(quotaMsg(t.error)));
     t.onabort = () => reject(new Error(quotaMsg(t.error)));
+    try { Promise.resolve(fn(s, extraStore && t.objectStore(extraStore))).then(r => { result = r; }, reject); }
+    catch (e) { t.abort(); reject(e); }
   }));
 }
 const quotaMsg = e => e && e.name === 'QuotaExceededError'
@@ -77,16 +97,24 @@ const note = p => { if (p && p.id) known.set(p.id, p.updatedAt || 0); return p; 
 export const listProjects = () => tx('projects', 'readonly', s => req(s.getAll())).then(L => { (L || []).forEach(note); return L; });
 export const getProject = id => tx('projects', 'readonly', s => req(s.get(id))).then(note);
 export const putProject = p => tx('projects', 'readwrite', s => req(s.put({ ...p, dataVersion: DATA_VERSION }))).then(r => { note(p); return r; });
+export const putProjects = projects => tx('projects', 'readwrite', s =>
+  Promise.all(projects.map(p => req(s.put({ ...p, dataVersion: DATA_VERSION })))))
+  .then(() => { projects.forEach(note); });
 /* 保存の前に、入っている物がほかのタブ（画面）で新しくなっていないか確かめてから書く（1つの書き込みの中で）。
  * expect＝この画面が最後に読んだ・書いた時の updatedAt。入っている方が新しければ書かずに 'conflict' を返す */
 export const putProjectIf = (p, expect = known.get(p.id)) => tx('projects', 'readwrite', s => new Promise((res, rej) => {
   /* 読んだ結果のすぐ後（同じ書き込みの中）で書く。Promise をはさむと書き込みが閉じる端末があるので、呼び返しの中で直に書く */
   const g = s.get(p.id);
-  g.onsuccess = () => { const cur = g.result; if (cur && expect != null && (cur.updatedAt || 0) > expect) { res('conflict'); return; }
+  g.onsuccess = () => { const cur = g.result; if (expect != null && (!cur || (cur.updatedAt || 0) > expect)) { res('conflict'); return; }
     const w = s.put({ ...p, dataVersion: DATA_VERSION }); w.onsuccess = () => { note(p); res('ok'); }; w.onerror = () => rej(w.error); };
   g.onerror = () => rej(g.error);
 }));
-export const deleteProject = id => tx('projects', 'readwrite', s => req(s.delete(id)));
+export const deleteProjects = ids => tx('projects', 'readwrite', (s, kv) => {
+  const requests = ids.map(id => req(s.delete(id)));
+  // 最後の案件を消してすぐアプリを閉じても、古いアプリ内の控えから復活させない。
+  if (kv) requests.push(req(kv.put(true, NATIVE_DELETION)));
+  return Promise.all(requests);
+}, NATIVE ? 'kv' : undefined);
 export const getKV = (k, d) => tx('kv', 'readonly', s => req(s.get(k))).then(v => v === undefined ? d : v);
 export const setKV = (k, v) => tx('kv', 'readwrite', s => req(s.put(v, k)));
 
@@ -178,10 +206,10 @@ export async function migrateOnce() {
 /* まるごとバックアップ */
 /* 端末だけの物（保存先フォルダのつながり syncDir・同期の記録 syncState）は、バックアップに入れない。
  * フォルダのつながりは文字にすると {} に化け、戻すとフォルダの同期が選び直すまで使えなくなっていた。アプリの控え（native）は同じ端末なので syncState は残す */
-const DEVICE_ONLY = ['syncDir', 'syncState'];
+const DEVICE_ONLY = ['syncDir', 'syncState', NATIVE_DELETION];
 export async function exportAll(opt = {}) {
   const projects = await listProjects();
-  const kv = {}, skip = opt.native ? ['syncDir'] : DEVICE_ONLY;
+  const kv = {}, skip = opt.native ? ['syncDir', NATIVE_DELETION] : DEVICE_ONLY;
   await tx('kv', 'readonly', s => new Promise((res, rej) => {
     const c = s.openCursor();
     c.onsuccess = () => { const cur = c.result; if (cur) { if (!skip.includes(cur.key)) kv[cur.key] = cur.value; cur.continue(); } else res(); };
@@ -222,6 +250,7 @@ export async function restoreFromApp() {
   if (!NATIVE || mem) return 0;
   const src = window.__kakuDB;
   if (!src || !Array.isArray(src.projects) || !src.projects.length) return 0;
+  if (await getKV(NATIVE_DELETION, false)) return 0;
   if ((await listProjects()).length) return 0;
   for (const p of src.projects) await putProject(p);
   for (const [k, v] of Object.entries(src.kv || {})) await setKV(k, v);
