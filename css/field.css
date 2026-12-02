@@ -464,3 +464,9 @@ canvas[data-sheet] { max-height: none; cursor: crosshair; }
   .field-mobile-brand { display: none; }
   .side { padding: 14px 8px 10px; }
 }
+
+.zone-scroll { width: 100%; max-height: 13rem; overflow: auto; }
+.zone-surfaces { width: 100%; border-collapse: collapse; font-size: .875rem; }
+.zone-surfaces th, .zone-surfaces td { padding: .4rem .5rem; border-bottom: 1px solid var(--line); text-align: right; }
+.zone-surfaces th:first-child { text-align: left; }
+.zone-surfaces td { font-variant-numeric: tabular-nums; }

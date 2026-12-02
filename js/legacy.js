@@ -167,8 +167,21 @@ export function roomOpeningCandidates(faceIds, plan, open) {
     (face?.recoveredOpen || open?.[i] || []).forEach(run => {
       if (!run.a || !run.b || !run.n) return;
       const mx = (run.a[0] + run.b[0]) / 2, my = (run.a[1] + run.b[1]) / 2;
-      const inner = [0.1, 0.2, 0.35].some(o => { const x = mx + run.n[0] * o, y = my + run.n[1] * o; return faceIds.some(j => { if (j === i) return false; const f = plan.faces.find(z => z.i === j); return f && pip(x, y, f.poly); }); });
-      if (!inner) out.push({ ...run, recovered: !!face?.recoveredOpen && !face.officeRecovered });
+      const inner = faceIds.some(j => {
+        if (j === i) return false;
+        const other = plan.faces.find(face => face.i === j);
+        if (!other?.poly?.length || ![0.1, 0.2, 0.35].some(offset =>
+          pip(mx + run.n[0] * offset, my + run.n[1] * offset, other.poly))) return false;
+        if (![face, other].every(zone => zone?.recoveredOpen && !zone.officeRecovered)) return true;
+        // Parallel CAD faces with thickness represent two wall surfaces. For
+        // vector-derived rooms, suppress the opening only on a shared edge.
+        return other.poly.some(([x, y], index) => {
+          const [a, b] = other.poly[(index + 1) % other.poly.length], dx = a - x, dy = b - y;
+          const t = Math.max(0, Math.min(1, ((mx - x) * dx + (my - y) * dy) / (dx * dx + dy * dy || 1)));
+          return Math.hypot(x + t * dx - mx, y + t * dy - my) <= 0.012;
+        });
+      });
+      if (!inner) out.push({ ...run, faceId: i, recovered: !!face?.recoveredOpen && !face.officeRecovered });
     });
   });
   return out;

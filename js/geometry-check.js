@@ -373,6 +373,52 @@ export function recoverMissingDoorRooms(plan, alternate, sheets, texts, doors, p
   return faces === plan.faces ? plan : { ...plan, faces };
 }
 
+// Find individual enclosed spaces next to an already reconstructed passage.
+export function recoverAdjacentDoorZones(plan, sheets, texts, doors, reserved = []) {
+  if (!doors.length || !plan.segs?.length) return plan;
+  const evidenceBySheet = new Map();
+  const added = [];
+  let id = Math.max(-1, ...[...plan.faces, ...reserved].map(face => face.i));
+  let no = Math.max(0, ...plan.faces.map(face => Number(face.no) || 0));
+  for (const face of plan.faces) {
+    const openings = face.recoveredOpen?.filter(run => run.ty === 'd' && run.a && run.b && run.n);
+    if (!openings || openings.length < 2 || face.hand || face.officeRecovered || face.faceReview || face.area > 32) continue;
+    const matches = sheets.filter(sheet => withinSheet(faceBounds(face.poly), sheet.box));
+    if (matches.length !== 1 || matches[0].kind === 'table') continue;
+    const [sheet] = matches;
+    if (!evidenceBySheet.has(sheet)) {
+      const evidence = roomEvidenceInSheet(sheet, sheets, plan.segs, texts, doors);
+      evidenceBySheet.set(sheet, classifyRoomLines(evidence.lines, evidence.texts, evidence.doors));
+    }
+    for (const opening of openings) {
+      if (opening.len > 0.85) continue;
+      const mx = (opening.a[0] + opening.b[0]) / 2, my = (opening.a[1] + opening.b[1]) / 2;
+      const x = mx + 0.3 * opening.n[0], y = my + 0.3 * opening.n[1];
+      const room = roomFromThresholds(evidenceBySheet.get(sheet), x, y, sheet.box);
+      if (!room || room.confirmedDoors !== 1 || room.area < 0.7 || room.area > 3.2 || room.area > face.area * 0.42) continue;
+      const [threshold] = room.runs;
+      const tx = (threshold.a[0] + threshold.b[0]) / 2, ty = (threshold.a[1] + threshold.b[1]) / 2;
+      if (Math.hypot(mx - tx, my - ty) > 0.11 || Math.abs(threshold.len - opening.len) > 0.035 ||
+          threshold.n[0] * opening.n[0] + threshold.n[1] * opening.n[1] > -0.98) continue;
+      const bounds = faceBounds(room.points);
+      if ([...plan.faces, ...added].some(other => {
+        if (!other.poly?.length) return false;
+        const box = faceBounds(other.poly);
+        if (box[0] >= bounds[2] || box[1] >= bounds[3] || box[2] <= bounds[0] || box[3] <= bounds[1]) return false;
+        return overlapCoverage(room.points, bounds, other.poly).area > 0.035 ||
+          pip(...faceInteriorPoint(room.points), other.poly);
+      })) continue;
+      const [cx, cy] = faceInteriorPoint(room.points);
+      const peri = room.points.reduce((sum, point, index) => {
+        const next = room.points[(index + 1) % room.points.length];
+        return sum + Math.hypot(point[0] - next[0], point[1] - next[1]);
+      }, 0);
+      added.push({ i: ++id, no: ++no, cx, cy, poly: room.points, area: room.area, peri, recoveredOpen: room.runs });
+    }
+  }
+  return added.length ? { ...plan, faces: [...plan.faces, ...added] } : plan;
+}
+
 function perimeterSupport(points, segments, [left, bottom, right, top]) {
   const tolerance = 0.08;
   const lines = segments.flatMap(([x, y, a, b]) => {

@@ -297,3 +297,37 @@ test('import recovers a connected floor when two readings agree around several d
   const largeDisagreement = { ...plan, segs: [...base, ...notch(0.15, 1.02)] };
   assert.equal(recover(largeDisagreement), largeDisagreement);
 });
+
+test('grouped CAD faces remove shared edges and keep both faces of drawn partitions', async () => {
+  const { groupGeom } = await import('../js/drawing.js');
+  const { roomOpeningCandidates } = await import('../js/legacy.js');
+  const f = { i: 1, area: 4, peri: 8, poly: [[0,0], [2,0], [2,2], [0,2]],
+    recoveredOpen: [{ ty: 'd', len: 0.8, a: [2,0.6], b: [2,1.4], n: [1,0] }] };
+  const moved = gap => ({ i: 2, area: 4, peri: 8, poly: [[2+gap,0], [4+gap,0], [4+gap,2], [2+gap,2]], recoveredOpen: [] });
+  const faces = [f, moved(0)];
+  assert.deepEqual(groupGeom(faces), { area: 8, perim: 12, walls: [6,6] });
+  assert.deepEqual(roomOpeningCandidates([1,2], { faces }, {}), []);
+  const partition = [f, moved(0.04)];
+  assert.deepEqual(groupGeom(partition).walls, [8,8]);
+  assert.equal(roomOpeningCandidates([1,2], { faces: partition }, {})[0].faceId, 1);
+});
+
+test('an enclosed door-adjacent zone is promoted only within the corresponding plan', async () => {
+  const { recoverAdjacentDoorZones } = await import('../js/geometry-check.js');
+  const r = 0.6, corner = r * Math.SQRT1_2;
+  const leaf = { c: [1, 3], m: [1 + corner, 3 + corner], r };
+  const guide = {
+    i: 1, no: 1, area: 12, poly: [[0,0],[4,0],[4,3],[0,3]], recoveredOpen: [
+      { ty: 'd', len: r, a: [1,3], b: [1.6,3], n: [0,1] },
+      { ty: 'd', len: r, a: [0,0.6], b: [0,1.2], n: [-1,0] }
+    ]
+  };
+  const plan = { faces: [guide], segs: [[0,3,1,3],[1.6,3,2,3],[2,3,2,4.3],[2,4.3,0,4.3],[0,4.3,0,3],[1,3,1,3.6]] };
+  const sheet = { box: [-1,-1,6,6], kind: 'plan' };
+  const result = recoverAdjacentDoorZones(plan, [sheet], [], [leaf], [{ i: 50 }]);
+  assert.equal(result.faces.length, 2);
+  assert.equal(result.faces[1].i, 51);
+  assert.ok(Math.abs(result.faces[1].area - 2.6) < 1e-8);
+  assert.equal(recoverAdjacentDoorZones(result, [sheet], [], [leaf]), result);
+  assert.equal(recoverAdjacentDoorZones(plan, [sheet, { box: [-1,3.1,6,6], kind: 'table' }], [], [leaf]), plan);
+});

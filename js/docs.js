@@ -206,9 +206,9 @@ export function surveyHtml(p, o = opts()) {
     <h2>部屋ごとに確かめること</h2>
     <p style="font-size:9pt;margin:2px 0 6px">見積もりは下の寸法で計算しています。現場で測った数字が違う時は、右の欄に書いてください。</p>
     <table class="items"><thead><tr><th>部屋</th><th style="width:12%">床 ㎡</th><th style="width:13%">天井高 m</th><th style="width:13%">ドア・窓</th><th style="width:15%">実際の天井高</th><th style="width:27%">今の仕上げ（床／壁／天井）・気づいたこと</th></tr></thead><tbody>
-      ${(p.rooms || []).map(r => { const g = roomGeom(r, o); const noH = !(Number(r.h) > 0);
+      ${(p.rooms || []).map(r => { const g = roomGeom(r, o); const noH = !(Number(r.h) > 0) && (!g.heights || g.standardZoneHeight);
         const dw = g.openAuto ? `図面のドア${g.openAuto.doors}・開口${g.openAuto.gaps}` : `ドア${Math.round(Number(r.doors) || 0)}・窓${(r.windows || []).some(w => Number(w.w) > 0 && Number(w.h) > 0) ? (r.windows || []).reduce((s, w) => s + (Math.round(Number(w.n)) || 0), 0) + '（寸法）' : Math.round(Number(r.winCount) || 0)}`;
-        return `<tr><td>${esc(r.name || '')}${g.qty > 1 ? ` ×${g.qty}` : ''}</td><td class="r">${fmt(g.floor)}</td><td class="r">${fmt(g.h)}${noH ? '<br><span style="font-size:8pt">標準のまま・要実測</span>' : ''}</td><td style="font-size:9pt">${dw}</td><td></td><td style="height:30pt"></td></tr>`; }).join('') || '<tr><td colspan="6">部屋がまだありません</td></tr>'}
+        return `<tr><td>${esc(r.name || '')}${g.qty > 1 ? ` ×${g.qty}` : ''}</td><td class="r">${fmt(g.floor)}</td><td class="r">${g.heights?.length > 1 ? g.heights.map(h => fmt(h, 3)).join('・') : fmt(g.h, 3)}${noH ? '<br><span style="font-size:8pt">標準のまま・要実測</span>' : ''}</td><td style="font-size:9pt">${dw}</td><td></td><td style="height:30pt"></td></tr>`; }).join('') || '<tr><td colspan="6">部屋がまだありません</td></tr>'}
     </tbody></table>
     ${Object.keys(cnt).length ? `<h2>設備の器具（図面で数えた数）</h2>
     <table class="items"><thead><tr><th>器具</th><th style="width:16%">図面の数</th><th style="width:16%">実際の数</th><th style="width:40%">メーカー・品番・状態</th></tr></thead><tbody>
@@ -229,7 +229,7 @@ function breakdownHtml(p) {
       ${Object.entries(groups).map(([k, a]) => `<tr><td>${k}</td><td class="r">${a.length}</td><td class="r">${a.reduce((s, x) => s + x[1].amount, 0).toLocaleString('ja-JP')}</td></tr>`).join('')}
       <tr><td><b>小計</b></td><td></td><td class="r"><b>${t.subtotal.toLocaleString('ja-JP')}</b></td></tr></tbody></table>
     <h2>部屋ごとの数量</h2><table class="items"><thead><tr><th>部屋</th><th>床 ㎡</th><th>天井 ㎡</th><th>壁 ㎡</th><th>周長 m</th><th>巾木 m</th><th>天井高 m</th></tr></thead><tbody>
-      ${p.rooms.map(r => { const g = roomGeom(r, o); return `<tr><td>${esc(r.name)}${g.qty > 1 ? ` ×${g.qty}` : ''}</td><td class="r">${fmt(g.floor)}</td><td class="r">${fmt(g.ceil)}</td><td class="r">${fmt(g.wall)}</td><td class="r">${fmt(g.perim)}</td><td class="r">${fmt(g.base)}</td><td class="r">${fmt(g.h)}</td></tr>`; }).join('')}
+      ${p.rooms.map(r => { const g = roomGeom(r, o); return `<tr><td>${esc(r.name)}${g.qty > 1 ? ` ×${g.qty}` : ''}</td><td class="r">${fmt(g.floor)}</td><td class="r">${fmt(g.ceil)}</td><td class="r">${fmt(g.wall)}</td><td class="r">${fmt(g.perim)}</td><td class="r">${fmt(g.base)}</td><td class="r">${g.heights?.length > 1 ? g.heights.map(h => fmt(h, 3)).join('・') : fmt(g.h, 3)}</td></tr>`; }).join('')}
     </tbody></table>
     ${Object.entries(groups).map(([k, a]) => `<h2>${k}</h2><table class="items"><thead><tr><th>工事項目</th><th style="width:22%">規格・仕様</th><th style="width:12%">数量</th><th style="width:6%">単位</th><th style="width:12%">単価</th><th style="width:14%">金額</th></tr></thead><tbody>
       ${a.map(([l, x]) => `<tr><td>${esc(l.name)}</td><td>${esc(specOf(l))}</td><td class="r">${fmt(x.qty, 3)}</td><td>${esc(l.unit || '')}</td><td class="r">${Math.round(l.price || 0).toLocaleString('ja-JP')}</td><td class="r">${x.amount.toLocaleString('ja-JP')}</td></tr>`).join('')}</tbody></table>`).join('')}

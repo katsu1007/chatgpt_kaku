@@ -105,17 +105,17 @@ export function verifyWallOpenings(runs, segments, texts, doors) {
   const dimensions = new Set(verifiedDimensionLines(local, texts).map(wallLineKey));
   const lines = local.filter(line => !dimensions.has(wallLineKey(line)));
   const adjusted = sameDoorTracks(runs, doors);
-  const openRuns = runs.flatMap((run, i) => {
+  const accepted = runs.flatMap((run, i) => {
     const len = adjusted.get(i) ?? run.len;
     if (!(len > 0)) return [];
-    if (run.ty !== 'g' || !run.a || !run.b) return [{ ty: run.ty, len }];
+    if (run.ty !== 'g' || !run.a || !run.b) return [{ ty: run.ty, len, faceId: run.faceId }];
     const type = openingType(run, lines);
-    if (type === 'gap') return [{ ty: 'g', len }];
+    if (type === 'gap') return [{ ty: 'g', len, faceId: run.faceId }];
     (type === 'bounded' ? backed : unknown).push(len);
     return [];
   });
   return {
-    openRuns,
+    openRuns: accepted.map(({ ty, len }) => ({ ty, len })), accepted,
     review: { backed: backed.length, backedWidth: mm(backed.reduce((a, b) => a + b, 0)),
       unresolved: unknown.length, unresolvedWidth: mm(unknown.reduce((a, b) => a + b, 0)),
       joinedDoors: [...adjusted.values()].filter(len => !len).length }

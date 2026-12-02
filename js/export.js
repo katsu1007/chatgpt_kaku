@@ -90,7 +90,7 @@ export function projectXlsx(p, opt) {
   rows.push([B('合計（税込）'), '', '', '', '', { v: t.grand, s: 2 }]);
   rows.push([], ['※ 小計は Excel の式です。アプリの小計 ' + t.subtotal.toLocaleString('ja-JP') + ' 円と同じになるか確かめられます。']);
   const roomRows = [[B('部屋'), B('床㎡'), B('天井㎡'), B('壁㎡'), B('周長m'), B('巾木m'), B('天井高m'), B('数')]];
-  (p.rooms || []).forEach(r => { const g = roomGeom(r, opt); roomRows.push([r.name, { v: g.floor, s: 3 }, { v: g.ceil, s: 3 }, { v: g.wall, s: 3 }, { v: g.perim, s: 3 }, { v: g.base, s: 3 }, { v: g.h, s: 3 }, g.qty]); });
+  (p.rooms || []).forEach(r => { const g = roomGeom(r, opt); roomRows.push([r.name, { v: g.floor, s: 3 }, { v: g.ceil, s: 3 }, { v: g.wall, s: 3 }, { v: g.perim, s: 3 }, { v: g.base, s: 3 }, g.heights?.length > 1 ? g.heights.join(' / ') : { v: g.h, s: 3 }, g.qty]); });
   void sr;
   return xlsx([{ name: '見積明細', rows, widths: [28, 22, 10, 7, 12, 14, 8] }, { name: '部屋', rows: roomRows, widths: [20, 10, 10, 10, 10, 10, 10, 6] }]);
 }
