@@ -1,4 +1,4 @@
-import { addRoomOutlines, checkDxfLines, compareFloorReadings, detailGroups, graphRoomAt, linesInSheet, repairImportedFaces, repairOfficeFaces, straightenDoorThresholds, withoutContainedFurniture } from './geometry-check.js';
+import { addRoomOutlines, checkDxfLines, compareFloorReadings, detailGroups, floorReadingFaces, graphRoomAt, linesInSheet, repairImportedFaces, repairOfficeFaces, straightenDoorThresholds, withoutContainedFurniture } from './geometry-check.js';
 import { openPdfCompare, openRollLayout, openSheetCompare, openWallSet, showTakeoffTrace } from './field-tools.js';
 import { dimensionFaceMarks, fixtureLabelAt, furnitureComparisonAt, multiSheetFaceMarks, openingReview, roomAtUnpickedPoint, verifiedDimensionLines } from './takeoff-assist.js';
 /* 案件の画面：① 現場 → ② 部屋 → ③ 工事 → ④ 確認 → ⑤ 書類 */
@@ -737,7 +737,10 @@ function stepRooms(ctx) {
   /* 区画のまとまりの広さ・周り。まとまりの中の穴（机などで切れてどの区画にも入らなかった所）も床の広さに足す（drawing.js の roomHoles） */
   const geoOf = (ids) => { const plan = p.drawing.plan, S = new Set(ids), F = ids.map(i => plan.faces.find(f => f.i === i)).filter(Boolean), g = groupGeom(F);
     let h = { area: 0, runs: [] }; try {
-      if (F.length !== 1 || !F[0].recoveredOpen) h = roomHoles(F, plan.faces.filter(f => !S.has(f.i)), plan.segs || [], fxList());
+      if (F.length !== 1 || !F[0].recoveredOpen) {
+        const others = plan.faces.filter(f => !S.has(f.i)).concat(F.flatMap(f => f.excludedStairs || []));
+        h = roomHoles(F, others, plan.segs || [], fxList());
+      }
     } catch (e) { console.warn('穴を数えられませんでした', e); }
     return { area: Math.round((g.area + h.area) * 100) / 100, perim: g.perim, holes: h.area > 0 ? { area: h.area, cs: h.cs, runs: h.runs } : null }; };
   const setGeo = (r) => { const g = geoOf(r.faces); r.area = r.noHoles && g.holes ? Math.round((g.area - g.holes.area) * 100) / 100 : g.area; r.perim = g.perim; if (g.holes) r.holes = g.holes; else delete r.holes; };
@@ -1071,16 +1074,17 @@ function stepRooms(ctx) {
     return;
   }
   let floorReviewActive = false;
-  const floorReviewOf = (d, ids) => {
+  const floorReviewOf = (d, ids, bounds = sheetMarks(d)) => {
     if (ids.length !== 1 || withJoined(ids).length !== 1 || !d.src2?.texts?.length) return null;
     const face = d.plan.faces.find(f => f.i === ids[0]);
-    if (!face?.poly?.length || blockedFace(face.i, sheetMarks(d))) return null;
+    if (!face?.poly?.length || face.recoveredOpen || d.faceOff?.[face.i] || d.faceJoin?.[face.i] != null ||
+        blockedFace(face.i, bounds) || bounds[face.i]?.type === 'sheet-overlap') return null;
+    const other = d.reader === 'v2' ? d.v1 : d.v2;
+    if (!other?.faces?.length) return null;
     const scopes = (d.analysis?.sheets || []).filter(({ kind, box }) => kind !== 'table' && face.poly.every(([x, y]) =>
       x > box[0] && x < box[2] && y > box[1] && y < box[3]));
     if (scopes.length !== 1) return null;
     const active = { faces: d.plan.faces, open: d.open, analysis: d.analysis };
-    const other = d.reader === 'v2' ? d.v1 : d.v2;
-    if (!other?.faces?.length) return null;
     const [standard, alternate] = d.reader === 'v2' ? [other, active] : [active, other];
     const scope = scopes[0].box, segments = linesInSheet(d.plan.segs || [], scope);
     const result = compareFloorReadings(face, standard, alternate, segments, d.src2.texts, scope);
@@ -1109,11 +1113,26 @@ function stepRooms(ctx) {
     const otherFace = review.activeFace === review.original ? review.alternative : review.original;
     const faceReview = `${review.original.i}/${review.alternative.i}`;
     const revised = face => ({ ...face, poly: review.points, area: review.area, peri: review.perim,
-      name: review.room.t, cx: review.room.x, cy: review.room.y, recoveredOpen: review.openings, faceReview });
+      name: review.room.t, cx: review.room.x, cy: review.room.y, recoveredOpen: review.openings,
+      excludedStairs: review.stairs.map(({ poly }) => ({ poly })), faceReview });
     d.plan = { ...d.plan, faces: d.plan.faces.map(face => face === review.activeFace ? revised(face) : face) };
     review.otherVariant.faces = review.otherVariant.faces.map(face => face === otherFace ? revised(face) : face);
     selGeoKey = '';
     return d.plan;
+  };
+  let lastFloorPlan;
+  const autoReviewFloors = d => {
+    if (!d?.plan || d.plan === lastFloorPlan || !d.src2?.texts?.length || !d.v2?.faces?.length) return;
+    const before = d.plan, bounds = sheetMarks(d), protectedIds = protectedDrawingFaces(d);
+    for (const { i } of floorReadingFaces(before.faces, d.src2.texts)) {
+      if (protectedIds.has(i) || dimensionMarks()[i]?.side) continue;
+      const review = floorReviewOf(d, [i], bounds);
+      if (review?.automatic && !review.previous && ![review.original.i, review.alternative.i].some(id => protectedIds.has(id))) {
+        useReviewedFloor(d, review);
+      }
+    }
+    lastFloorPlan = d.plan;
+    if (d.plan !== before) { touch(p); rebaseUndo(p); }
   };
   const makeRooms = async each => {
     if (floorReviewActive) return;
@@ -1129,14 +1148,16 @@ function stepRooms(ctx) {
       const ok = await ask(title, '表示中の輪郭が実際の工事範囲に沿っている場合に登録してください。外側が含まれている場合は「区画を探し直す」か「測る」を使ってください。', { ok: '確認して登録' });
       if (!ok || p.drawing !== drawing || drawing.plan !== plan || !body.isConnected) return;
     }
-    const floorReview = floorReviewOf(drawing, ids);
+    const floorReview = floorReviewOf(drawing, ids, bounds);
     if (floorReview) {
-      let accepted;
-      floorReviewActive = true;
-      try { accepted = await showFloorReview(drawing, floorReview); }
-      catch (error) { toast(`床の輪郭を比較できませんでした。${error.message}`, { bad: true }); return; }
-      finally { floorReviewActive = false; }
-      if (!accepted || p.drawing !== drawing || drawing.plan !== plan || !body.isConnected || !sel.has(ids[0])) return;
+      let accepted = true;
+      if (!floorReview.automatic) {
+        floorReviewActive = true;
+        try { accepted = await showFloorReview(drawing, floorReview); }
+        catch (error) { toast(`床の輪郭を比較できませんでした。${error.message}`, { bad: true }); return; }
+        finally { floorReviewActive = false; }
+        if (!accepted || p.drawing !== drawing || drawing.plan !== plan || !body.isConnected || !sel.has(ids[0])) return;
+      }
       if (accepted === true) {
         if (floorReview.previous && !p.rooms.includes(floorReview.previous)) return;
         plan = useReviewedFloor(drawing, floorReview);
@@ -1184,8 +1205,13 @@ function stepRooms(ctx) {
     const made = p.rooms.slice(-n);
     const od = made.reduce((s, r) => s + (r.openRuns || []).filter(x => x.ty === 'd').length, 0), og = made.reduce((s, r) => s + (r.openRuns || []).filter(x => x.ty !== 'd').length, 0);
     sel.clear(); touch(p); draw();
-    toast(od + og ? `${n} 部屋を作りました。図面のドア ${od} か所・開口 ${og} か所を壁の面積から引きました` : `${n} 部屋を作りました`, { ms: 5000 });
-    openRoomFin(p, made.map(r => r.id), { title: n > 1 ? `${n} 部屋の仕上げ（同じにする）` : `「${made[0].name}」の仕上げ`, onDone: () => { syncWaste(p); touch(p); draw(); } });
+    toast(od + og ? `${n} 部屋を作りました。図面のドア ${od} か所・開口 ${og} か所を壁の面積から引きました` : `${n} 部屋を作りました`, {
+      ms: 5000, action: '仕上げ', onAction: () => {
+        if (!body.isConnected || made.some(room => !p.rooms.includes(room))) return;
+        openRoomFin(p, made.map(r => r.id), { title: n > 1 ? `${n} 部屋の仕上げ（同じにする）` : `「${made[0].name}」の仕上げ`,
+          onDone: () => { syncWaste(p); touch(p); draw(); } });
+      }
+    });
   };
   const startDrawingTool = tool => {
     mode = tool;
@@ -1289,6 +1315,7 @@ function stepRooms(ctx) {
       plan.furnitureChecked = d.reader || 'original';
       if (plan !== d.plan) { setOfficePlan(d, plan); touch(p); rebaseUndo(p); }
     }
+    autoReviewFloors(d);
     if (!d?.plan) dwgFs = false;
     body.innerHTML = drawingCard(p, dwgFs) + `<div class="rooms">${p.rooms.map((r, i) => roomCard(r, i, p)).join('') || `<div class="card empty"><b>まだ部屋がありません</b>下のボタンで部屋を足してください。</div>`}</div>
       <div class="addbar" style="margin-top:12px"><button class="btn primary" id="addRoom">${icon('plus')}部屋を足す</button>

@@ -401,10 +401,19 @@ function combinedOutline(graph, cells) {
   return current === start && points.length === boundary.size ? points : null;
 }
 
+const FLOOR_ROOM_NAME = /^(?:受付(?:室|スペース)?|待合(?:室|スペース)?|ロビー|事務(?:所|室|スペース))$/;
+const floorReadingLabel = ({ t }) => FLOOR_ROOM_NAME.test(t.normalize('NFKC').trim());
+
+export function floorReadingFaces(faces, texts) {
+  const labels = joinTexts(texts).texts.filter(floorReadingLabel);
+  return faces.filter(face => !face.hand && !face.recoveredOpen && face.poly?.length >= 3 &&
+    face.area >= 12 && face.area <= 160 && labels.some(label => insideFace(face, label)));
+}
+
 export function compareFloorReadings(selected, standard, alternate, segments, texts, scope) {
   if (!scope || !selected?.poly?.length || selected.hand || selected.recoveredOpen || !texts?.length) return null;
   const labels = joinTexts(texts).texts.map(text => ({ ...text, t: text.t.normalize('NFKC').trim() }));
-  const room = labels.filter(({ t }) => /^(?:受付(?:室|スペース)?|待合(?:室|スペース)?|ロビー|事務(?:所|室|スペース))$/.test(t))
+  const room = labels.filter(floorReadingLabel)
     .filter(text => insideFace(selected, text));
   if (room.length !== 1) return null;
   const candidates = variant => variant.faces.filter(face => !face.hand && !face.recoveredOpen && face.poly?.length >= 3 &&
@@ -442,7 +451,9 @@ export function compareFloorReadings(selected, standard, alternate, segments, te
   }
   if (shared < Math.abs(signedArea(original.poly)) * 0.9 || !stairs.length || !furniture.length) return null;
   const points = combinedOutline(graph, kept);
-  if (!points || perimeterSupport(points, segments, faceBounds(points)) < 0.85) return null;
+  if (!points) return null;
+  const support = perimeterSupport(points, segments, faceBounds(points));
+  if (support < 0.85) return null;
   // Reject changes that would absorb another separately detected room in either reading.
   for (const [variant, source] of [[standard, original], [alternate, alternative]]) {
     for (const face of variant.faces) {
@@ -458,8 +469,10 @@ export function compareFloorReadings(selected, standard, alternate, segments, te
     const [a, b] = points[(i + 1) % points.length];
     return sum + Math.hypot(x - a, y - b);
   }, 0);
+  const unresolvedArea = other.reduce((sum, patch) => sum + patch.area, 0);
+  const automatic = support >= 0.88 && unresolvedArea <= Math.min(1.6, area * 0.04);
   return { original, alternative, room: room[0], points, area, perim, furniture, stairs, other,
-    openings: targetDoorRuns({ 0: alternate.open?.[alternative.i] || [] }, points) };
+    automatic, openings: targetDoorRuns({ 0: alternate.open?.[alternative.i] || [] }, points) };
 }
 
 function officeLabels(texts) {

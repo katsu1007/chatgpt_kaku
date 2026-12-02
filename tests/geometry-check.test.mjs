@@ -147,6 +147,7 @@ test('both floor readings recover the same furniture footprint while leaving sta
   for (const face of [original, alternative]) {
     const r = compare(face);
     assert.equal(r.area, 48);
+    assert.equal(r.automatic, true);
     assert.equal(r.perim, 30);
     assert.equal(r.stairs[0].area, 6);
     assert.equal(r.furniture[0].area, 3);
@@ -157,6 +158,12 @@ test('both floor readings recover the same furniture footprint while leaving sta
   assert.equal(compare(original, undefined, [...labels, { t: 'PS', x: 3, y: 0.5 }]), null);
   const separate = { i: 30, area: 1, poly: [[3,0],[4,0],[4,1],[3,1]] };
   assert.equal(compare(original, undefined, labels, [separate]), null);
+  const uncertain = { ...original, area: 42.9, poly: [...original.poly, [0,4],[0.7,4],[0.7,1],[0,1]] };
+  const uncertainEdges = uncertain.poly.map((p, i) => [...p, ...uncertain.poly[(i + 1) % uncertain.poly.length]]);
+  const review = compareFloorReadings(uncertain, { faces: [uncertain] }, { faces: [alternative] },
+    [...outline, ...treads, ...uncertainEdges], labels, [-1,-1,10,7]);
+  assert.equal(review.automatic, false);
+  assert.ok(review.other.some(patch => patch.area > 2));
 });
 
 test('large JWW exports retain the later class references and the room boundary layer', () => {
