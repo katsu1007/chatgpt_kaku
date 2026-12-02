@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 import { dimensionBands, splitBands, shapeMarks } from '../js/reader2/index.js';
 import { score } from '../js/reader2/score.js';
 import { groupStats, roleOf, groupRoles } from '../js/reader2/lines.js';
+import { roomEvidenceInSheet } from '../js/reader2/sheets.js';
+import { classifyRoomLines } from '../js/reader2/room-lines.js';
+import { roomFromThresholds } from '../js/reader2/room-boundaries.js';
 
 const rect = (i, x0, y0, x1, y1) => ({
   i, area: (x1 - x0) * (y1 - y0),
@@ -106,4 +109,40 @@ test('dimension evidence needs two extensions and protects the measured span fro
   assert.deepEqual(dimensions[0].line, lines[0]);
   assert.deepEqual(dimensionBands(lines.slice(1),labels), []);
   assert.equal(splitBands([0,0,20,20], labels, lines, [], [])[0].box[1], 11);
+});
+
+test('room evidence belongs to exactly one plan and never uses an adjacent sheet edge', () => {
+  const target = { box: [0, 0, 10, 10] }, adjacent = { box: [0, 10, 10, 20] };
+  const wall = [1, 1, 9, 1], edge = [1, 10, 9, 10], crossing = [3, 5, 3, 15];
+  const room = { t: '事務室', x: 2, y: 3 }, other = { t: '事務室', x: 2, y: 13 };
+  const door = { c: [2, 3], m: [2.5, 3.5], r: 0.7 }, nearEdge = { c: [2, 9.6], m: [2.5, 9.1], r: 0.7 };
+  assert.deepEqual(roomEvidenceInSheet(target, [target, adjacent], [wall, edge, crossing], [room, other], [door, nearEdge]), {
+    lines: [wall], texts: [room], doors: [door]
+  });
+  const inset = { box: [4, 0.5, 6, 1.5], kind: 'table' };
+  assert.deepEqual(roomEvidenceInSheet(target, [target, inset], [wall], [], []).lines, []);
+});
+
+test('a confirmed drawn door closes at its jambs across rotation and reflection', () => {
+  const lines = [[0,0,2,0],[2.8,0,4,0],[4,0,4,3],[4,3,0,3],[0,3,0,0],[2,0,2,0.8]];
+  const dimension = [0, -0.7, 4, -0.7];
+  const guides = [[0, -0.4, 0, -1], [4, -0.4, 4, -1]];
+  const label = { t: '4000', x: 2, y: -0.6 };
+  const q = Math.SQRT1_2 * 0.8;
+  for (const transform of [([x, y]) => [x, y], ([x, y]) => [-y, x], ([x, y]) => [-x, y]]) {
+    const line = q => [...transform(q.slice(0, 2)), ...transform(q.slice(2))];
+    const box = [-6, -6, 6, 6], door = { c: transform([2, 0]), m: transform([2 + q, q]), r: 0.8 };
+    const [x, y] = transform([label.x, label.y]);
+    const all = [...lines, dimension, ...guides].map(line);
+    const classified = classifyRoomLines(all, [{ ...label, x, y }], [door]);
+    assert.equal(classified.dimensions, 1);
+    assert.equal(classified.thresholds.length, 1);
+    const result = roomFromThresholds(classified, ...transform([1, 1]), box);
+    assert.equal(result.area, 12);
+    assert.equal(result.runs.length, 1);
+    assert.ok(Math.abs(result.runs[0].len - 0.8) < 1e-8);
+    assert.equal(roomFromThresholds(classified, ...transform([1, -0.3]), box), null);
+    const incomplete = classifyRoomLines(all.filter((_, i) => i !== 1), [], [door]);
+    assert.equal(incomplete.thresholds.length, 0);
+  }
 });

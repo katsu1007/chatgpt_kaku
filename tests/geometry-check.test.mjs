@@ -199,3 +199,28 @@ test('the label anchor of a concave zone falls inside the selectable polygon', (
   assert.equal(pip(...center, corridor), false);
   assert.equal(pip(...faceInteriorPoint(corridor), corridor), true);
 });
+
+test('an office fragmented by furniture can be registered with a CAD-supported shaft recess', () => {
+  const rect = (i, x, y, w, h) => ({ i, area: w * h, peri: 2 * (w + h),
+    poly: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] });
+  const candidate = rect(10, 0, 0, 8, 5);
+  const fragments = Array.from({ length: 5 }, (_, i) => rect(i, i + 1, 1, 0.75, 1));
+  const walls = candidate.poly.map((p, i) => [...p, ...candidate.poly[(i + 1) % 4]]);
+  const shaft = [[3.6, 4.6, 4.4, 4.6], [3.6, 4.6, 3.6, 5], [4.4, 4.6, 4.4, 5]];
+  const plan = { faces: fragments, segs: [...walls, ...shaft] };
+  const labels = [{ t: '事務スペース', x: 4, y: 3 }, { t: 'デスク', x: 2, y: 1 },
+    { t: '椅子', x: 3, y: 2 }, { t: 'PS', x: 4, y: 4.8 }];
+  const recover = (input, protectedIds = []) => repairOfficeFaces(input, { faces: [candidate] },
+    [{ box: [-1, -1, 9, 6] }], labels, new Set(protectedIds));
+  const result = recover(plan);
+  assert.equal(result.faces.length, 1);
+  const [face] = result.faces;
+  assert.ok(Math.abs(face.area - 39.68) < 1e-9);
+  assert.ok(Math.abs(face.officeShaftArea - 0.32) < 1e-9);
+  assert.equal(face.officeSource, 10);
+  assert.equal(face.name, '事務スペース');
+  assert.ok(!pip(4, 4.8, face.poly) && pip(4, 4.55, face.poly) && pip(4.45, 4.8, face.poly));
+  assert.equal(recover(plan, [2]), plan);
+  const incomplete = { ...plan, segs: plan.segs.slice(0, -1) };
+  assert.equal(recover(incomplete), incomplete);
+});

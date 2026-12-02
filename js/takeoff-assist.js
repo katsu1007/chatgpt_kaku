@@ -1,5 +1,6 @@
 import { pip as pointInFace } from './lighting.js';
-import { dimensionBands } from './reader2/index.js';
+import { verifiedDimensionLines } from './reader2/dimensions.js';
+export { verifiedDimensionLines } from './reader2/dimensions.js';
 import { classify } from './reader2/text.js';
 const axisTolerance = 0.025;
 const searchDistance = 15;
@@ -329,15 +330,6 @@ function exteriorBoundaryMark(limits, scope, face, bounds, evidence, hasDetail) 
     }
   }
   return review;
-}
-
-export function verifiedDimensionLines(segments, texts) {
-  return [
-    ...dimensionBands(segments, texts).flatMap(band => band.line ? [band.line] : []),
-    ...dimensionBands(segments.map(([x, y, a, b]) => [y, x, b, a]),
-      texts.map(label => ({ ...label, x: label.y, y: label.x })))
-      .flatMap(({ line }) => line ? [[line[1], line[0], line[3], line[2]]] : [])
-  ];
 }
 
 export function dimensionFaceMarks(faces, texts = [], fixtures = [], doors = [], segments = [], sheets = []) {

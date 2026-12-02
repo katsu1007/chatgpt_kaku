@@ -11,87 +11,10 @@ import { joinTexts, classify, equipment, titleInfo, sheetTitles, labelBoxes } fr
 
 export const VER = 7;   // 5：表題欄の枠が無い図面でも、見出しのかたまりから工事名称などを読む（現場トイレ）。   // 4：左右の縦線が無い図枠（上下の横線だけ。0530）も図枠と見る。3：図の分け方（sheets）・工事名称のつなぎ方を足した。古い解析は開いた時に作り直す
 
-/* 1つの図枠の中に、今の図と改修の案が段になって並ぶ図面（三井屋：左の縦の文字「現況図」「プラン③」「プラン⑤」）を段ごとの図に分ける。
- *   見出し：図枠の中（表・表題欄の外）の短い文字で、現況図・既存図・改修前／後・計画図・プラン○・○案 の形の物
- *   見出しは図枠の左の端（幅の1割以内）にある物だけ（仕上表の中の「改修後」などを見出しにしない）
- *   見出しが縦に2つ以上並ぶ（x が 1m 以内でそろい、y が 1m 以上離れる）時だけ分ける
- *   段の境目：上と下の見出しの間で、図の幅の6割以上ある横の長い線のうち一番上（段の見出しの帯の上の線）。無ければまん中
- *   出力：[{ box, title, kind, alt }]（alt：プラン③・A案のように、同じ所の案がいくつもある物） */
-const BAND_LABEL = /^(現況図?|既存図?|改修前図?|改修後図?|計画図?|改修図|プラン\s*[①-⑳0-9０-９A-Za-zＡ-Ｚ]*|[A-ZＡ-Ｚ]案|案\s*[①-⑳0-9０-９A-Za-zＡ-Ｚ]+)$/;
-// 寸法値が近く、両端にほぼ直交する補助線がある横寸法だけを使う。
-export function dimensionBands(segs, texts) {
-  const numbers = texts.filter(t => /^(?:\d{2,5}|\d{1,2},\d{3})(?:mm)?$/i.test(String(t.t).normalize('NFKC').trim()));
-  if (!numbers.length) return [];
-  const byY = new Map();
-  for (const t of numbers) {
-    if (!Number.isFinite(t.y) || !Number.isFinite(t.x)) continue;
-    const key = Math.floor(t.y / 0.3);
-    if (!byY.has(key)) byY.set(key, []);
-    byY.get(key).push(t);
-  }
-  const vertical = new Map();
-  const cell = x => Math.floor(x / 0.1);
-  for (const [x1, y1, x2, y2] of segs) {
-    const len = Math.abs(y1 - y2);
-    if (Math.abs(x1 - x2) > 0.03 || len < 0.08 || len > 2.5) continue;
-    const key = cell((x1 + x2) / 2);
-    if (!vertical.has(key)) vertical.set(key, []);
-    vertical.get(key).push([Math.min(y1, y2), Math.max(y1, y2), (x1 + x2) / 2]);
-  }
-  const out = [];
-  for (const [x1, y, x2, y2] of segs) {
-    const left = Math.min(x1, x2), right = Math.max(x1, x2);
-    if (Math.abs(y - y2) > 0.03 || right - left < 0.3 || right - left > 35) continue;
-    const near = [-1, 0, 1].flatMap(k => byY.get(Math.floor(y / 0.3) + k) || []);
-    const labels = near.filter(t => Math.abs(t.x - (left + right) / 2) <= (right - left) * 0.25 + 0.1 && Math.abs(t.y - y) <= 0.3);
-    if (!labels.length) continue;
-    const ends = [left, right].map(x => [-1, 0, 1].flatMap(k => vertical.get(cell(x) + k) || [])
-      .filter(([lo, hi, at]) => Math.abs(at - x) <= 0.08 && y >= lo - 0.06 && y <= hi + 0.06));
-    if (ends.every(end => end.length)) {
-      const tips = ends.flatMap(end => end.flatMap(([lo, hi]) => [lo, hi]));
-      const matches = labels.some(label => {
-        const mm = Number(String(label.t).normalize('NFKC').trim().replace(/,|mm$/gi, ''));
-        return Math.abs(mm / 1000 - (right - left)) <= 0.03;
-      });
-      out.push({ lo: Math.min(y, ...tips), hi: Math.max(y, ...tips), line: matches ? [x1, y, x2, y2] : null });
-    }
-  }
-  return out;
-}
+import { splitBands } from './sheets.js';
+export { splitBands } from './sheets.js';
+export { dimensionBands } from './dimensions.js';
 
-export function splitBands(fb, texts = [], segs = [], skip = [], faces = []) {
-  const inBox = (x, y, b) => x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3];
-  const L = texts.map(t => ({ ...t, s: String(t.t).replace(/[\s\u3000]+/g, '') }))
-    .filter(t => inBox(t.x, t.y, fb) && t.x <= fb[0] + (fb[2] - fb[0]) * 0.1 && !skip.some(b => inBox(t.x, t.y, b)) && BAND_LABEL.test(t.s));
-  if (L.length < 2) return null;
-  /* いちばん多くそろう縦の列 */
-  let col = [];
-  L.forEach(a => { const c = L.filter(b => Math.abs(b.x - a.x) <= 1); if (c.length > col.length) col = c; });
-  col = col.sort((p, q) => q.y - p.y).filter((t, k, A) => !k || A[k - 1].y - t.y >= 1);
-  if (col.length < 2) return null;
-  const w = fb[2] - fb[0];
-  const longH = segs.filter(s => Math.abs(s[1] - s[3]) < 0.01 && Math.abs(s[0] - s[2]) >= w * 0.36 && Math.min(s[0], s[2]) <= col[0].x + 2);
-  const spans = faces.filter(f => !f.hand && f.poly?.length >= 3).map(f => {
-    const ys = f.poly.map(point => point[1]);
-    return { lo: Math.min(...ys), hi: Math.max(...ys), area: f.area };
-  }).filter(f => f.area >= 0.6);
-  const dims = dimensionBands(segs, texts);
-  const cuts = [];
-  for (let k = 0; k + 1 < col.length; k++) {
-    const hi = col[k].y, lo = col[k + 1].y;
-    const candidates = longH.filter(line => line[1] < hi - 0.05 && line[1] > lo + 0.05);
-    const score = line => {
-      const y = line[1], length = Math.abs(line[2] - line[0]);
-      const crossed = spans.filter(f => f.lo < y - 0.15 && f.hi > y + 0.15 && f.hi - f.lo < hi - lo).length;
-      const throughDimensions = dims.some(d => d.lo + 0.05 < y && d.hi - 0.05 > y);
-      return length / w - Math.min(crossed, 4) * 0.3 - (throughDimensions ? 0.6 : 0);
-    };
-    candidates.sort((a, b) => score(b) - score(a) || b[1] - a[1]);
-    cuts.push(candidates.length ? candidates[0][1] : (hi + lo) / 2);
-  }
-  const kindOf = (t) => /現況|既存|改修前/.test(t) ? 'now' : 'plan';
-  return col.map((t, k) => ({ box: [fb[0], k + 1 < col.length ? cuts[k] : fb[1], fb[2], k ? cuts[k - 1] : fb[3]], title: t.s, kind: kindOf(t.s), alt: /プラン\s*\S|案/.test(t.s) }));
-}
 const pip = (x, y, P) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j]; if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
 
 /* 探し直した区画（段階3）だけに使う印：外壁の外をぐるっと回る輪と、細い帯。どちらも決めきれない物として「保留」にする（部屋にもできる）

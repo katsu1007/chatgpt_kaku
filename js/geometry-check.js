@@ -1,5 +1,9 @@
 import { buildPlanarGraph } from '../original/planar-geometry.js';
-import { dimensionBands } from './reader2/index.js';
+import { dimensionBands } from './reader2/dimensions.js';
+import { linesInSheet, roomEvidenceInSheet } from './reader2/sheets.js';
+import { classifyRoomLines } from './reader2/room-lines.js';
+import { cutShaftAtWall, outlineOfCells } from './reader2/room-boundaries.js';
+export { linesInSheet } from './reader2/sheets.js';
 import { pip } from './lighting.js';
 import { joinTexts } from './reader2/text.js';
 import { faceInteriorPoint } from './drawing.js';
@@ -130,13 +134,6 @@ export function checkDxfLines(bytes, expected) {
   }
   finish();
   return { count: index, maxError, ok: index === expected.length && !layerMismatch && maxError <= 0.000001 };
-}
-
-export function linesInSheet(lines, box) {
-  if (!box) return lines;
-  const within = (x, y) => x >= box[0] - 0.001 && x <= box[2] + 0.001 &&
-    y >= box[1] - 0.001 && y <= box[3] + 0.001;
-  return lines.filter(([x1, y1, x2, y2]) => within(x1, y1) && within(x2, y2));
 }
 
 const signedArea = points => points.reduce((sum, a, i) => {
@@ -374,33 +371,6 @@ function hasStairTreads(patch, segments) {
   return false;
 }
 
-function combinedOutline(graph, cells) {
-  const boundary = new Set();
-  for (const cell of cells) for (const id of cell.edgeIds) {
-    if (boundary.has(id)) boundary.delete(id);
-    else boundary.add(id);
-  }
-  const adjacent = new Map();
-  for (const { id, a, b } of graph.edges) if (boundary.has(id)) {
-    for (const [from, to] of [[a, b], [b, a]]) {
-      if (!adjacent.has(from)) adjacent.set(from, []);
-      adjacent.get(from).push(to);
-    }
-  }
-  if (!adjacent.size || [...adjacent.values()].some(links => links.length !== 2)) return null;
-  const start = adjacent.keys().next().value;
-  const points = [];
-  let current = start, previous = -1;
-  do {
-    const { x, y } = graph.nodes[current];
-    points.push([x, y]);
-    const next = adjacent.get(current).find(id => id !== previous);
-    previous = current;
-    current = next;
-  } while (current !== start && points.length < boundary.size);
-  return current === start && points.length === boundary.size ? points : null;
-}
-
 const FLOOR_ROOM_NAME = /^(?:受付(?:室|スペース)?|待合(?:室|スペース)?|ロビー|事務(?:所|室|スペース))$/;
 const floorReadingLabel = ({ t }) => FLOOR_ROOM_NAME.test(t.normalize('NFKC').trim());
 
@@ -468,7 +438,7 @@ export function compareFloorReadings(selected, standard, alternate, segments, te
     } else other.push({ poly, area: cell.area });
   }
   if (shared < Math.abs(signedArea(original.poly)) * 0.9 || !stairs.length || !furniture.length) return null;
-  const points = combinedOutline(graph, kept);
+  const points = outlineOfCells(graph, kept);
   if (!points) return null;
   const support = perimeterSupport(points, segments, faceBounds(points));
   if (support < 0.85) return null;
@@ -542,16 +512,42 @@ export function repairOfficeFaces(plan, alternate, sheets, texts, protectedIds, 
     (!reviewAt || pip(...reviewAt, face.poly)));
   const transferred = reviewAt ? [] : sameFloorOfficeCandidates(candidates, sheets, office);
   let faces = plan.faces;
-  for (const candidate of [...transferred, ...candidates]) {
+  for (const source of [...transferred, ...candidates]) {
+    let candidate = source;
     const roomLabel = office.find(text => insideFace(candidate, text));
     const structures = enclosedRoom.filter(text => insideFace(candidate, text));
-    if (!roomLabel || furnishing.filter(text => insideFace(candidate, text)).length < 2 ||
-        structures.some(text => !reviewAt || !/^(?:PS|EPS|DS)$/i.test(text.t) ||
-          !nearOutline([text.x, text.y], candidate.poly, 0.22))) continue;
+    if (!roomLabel || furnishing.filter(text => insideFace(candidate, text)).length < 2) continue;
     const bounds = faceBounds(candidate.poly);
-    const scoped = sheets.filter(sheet => sheet.kind !== 'table' && withinSheet(bounds, sheet.box));
-    if (scoped.length !== 1 || (candidate.target && scoped[0] !== candidate.target) ||
-        perimeterSupport(candidate.poly, plan.segs || [], bounds) < (reviewAt ? 0.9 : candidate.target ? 0.89 : 0.82)) continue;
+    const scoped = sheets.filter(sheet => withinSheet(bounds, sheet.box));
+    if (scoped.length !== 1 || scoped[0].kind === 'table' || (candidate.target && scoped[0] !== candidate.target)) continue;
+    let removedShaft = 0;
+    if (structures.length) {
+      if (candidate.target) continue;
+      if (structures.some(text => !/^(?:PS|EPS|DS)$/i.test(text.t))) continue;
+      const evidence = roomEvidenceInSheet(scoped[0], sheets, plan.segs || [], texts, []);
+      const { boundary } = classifyRoomLines(evidence.lines, evidence.texts);
+      const wallLines = boundary.map(({ line }) => line);
+      let points = candidate.poly, area = Math.abs(signedArea(points));
+      for (const label of structures) {
+        const cut = cutShaftAtWall(points, wallLines, label);
+        if (!cut) break;
+        points = cut.points;
+        area = cut.area;
+        removedShaft += cut.removed;
+      }
+      if (structures.some(text => pip(text.x, text.y, points))) {
+        if (!reviewAt || structures.some(text => !nearOutline([text.x, text.y], candidate.poly, 0.22))) continue;
+        removedShaft = 0;
+      } else {
+        const peri = points.reduce((sum, [x, y], i) => {
+          const [a, b] = points[(i + 1) % points.length];
+          return sum + Math.hypot(x - a, y - b);
+        }, 0);
+        candidate = { ...candidate, poly: points, area, peri };
+      }
+    }
+    const support = perimeterSupport(candidate.poly, plan.segs || [], bounds);
+    if (support < (reviewAt || removedShaft ? 0.9 : candidate.target ? 0.89 : 0.82)) continue;
 
     const fragments = [], frames = new Set();
     let conflict = false;
@@ -580,7 +576,8 @@ export function repairOfficeFaces(plan, alternate, sheets, texts, protectedIds, 
     }
     if (conflict || fragments.length < 5 || fragments.filter(face => face.area <= 5).length < 4) continue;
     const anchor = fragments.find(face => insideFace(face, roomLabel)) ||
-      (reviewAt ? fragments.reduce((a, b) => a.area > b.area ? a : b) : null);
+      (reviewAt || (!candidate.target && removedShaft && support >= 0.93)
+        ? fragments.reduce((a, b) => a.area > b.area ? a : b) : null);
     if (!anchor) continue;
     const runs = candidate.target ? targetDoorRuns(alternate.open, candidate.poly) : alternate.open?.[candidate.i] || [];
     const gaps = runs.filter(run => run.ty !== 'd').reduce((total, run) => total + run.len, 0);
@@ -589,7 +586,8 @@ export function repairOfficeFaces(plan, alternate, sheets, texts, protectedIds, 
     faces = faces.filter(face => !replaced.has(face.i) || face === anchor).map(face =>
       face === anchor ? { ...face, poly: candidate.poly, area: candidate.area, peri: candidate.peri,
         cx: roomLabel.x, cy: roomLabel.y, name: roomLabel.t, recoveredOpen: openings, officeRecovered: true,
-        ...(structures.length ? { officeBoundaryLabels: [...new Set(structures.map(text => text.t))] } : {})
+        ...(removedShaft ? { officeShaftArea: removedShaft, officeSource: source.i, faceReview: `${anchor.i}/${source.i}` } : {}),
+        ...(structures.length && !removedShaft ? { officeBoundaryLabels: [...new Set(structures.map(text => text.t))] } : {})
       } : frames.has(face.i) ? { ...face, officeFrame: true } : face);
   }
   return faces === plan.faces ? plan : { ...plan, faces };

@@ -8,6 +8,9 @@ import { workChecks } from './workcheck.js';
 import { makerLinks } from './makers.js';
 import { analyzeAll as analyzeFrame, VER as R2VER } from './reader2/index.js';
 import { groupRoles, ROLE } from './reader2/lines.js';
+import { roomEvidenceInSheet } from './reader2/sheets.js';
+import { classifyRoomLines } from './reader2/room-lines.js';
+import { roomFromThresholds } from './reader2/room-boundaries.js';
 import { modelFor, normalizeText } from './reader2/text.js';
 import { SYS, MANY, sysOptions, rebuild, PIPE_LOSS } from './piping.js';
 import { importDrawing, faceInteriorPoint, groupGeom, roomHoles, planCH, orderFaces as orderFacesOf } from './drawing.js';
@@ -1353,6 +1356,16 @@ function stepRooms(ctx) {
         protectedDrawingFaces(d), d.analysis?.marks);
       if (plan !== d.plan) {
         setOfficePlan(d, plan);
+        const corrected = new Map(plan.faces.filter(face => face.officeSource != null).map(face => [face.officeSource, face]));
+        if (corrected.size) {
+          const faces = d.v2.faces.map(face => {
+            const match = corrected.get(face.i);
+            return match ? { ...match, i: face.i, no: face.no } : face;
+          });
+          const alternate = withoutContainedFurniture({ ...plan, faces }, d.v2.analysis?.sheets || [],
+            d.src2.texts, new Set(), d.v2.open, d.fixtures);
+          d.v2.faces = alternate.faces;
+        }
         d.officeRepair = 2;
         touch(p); rebaseUndo(p);
       } else d.officeRepair = 2;
@@ -1463,7 +1476,12 @@ function stepRooms(ctx) {
             const keyOfLine = line => line.slice(0, 4).join(',');
             const dimensionKeys = new Set(verifiedDimensionLines(scopedLines, drawing.src2?.texts || []).map(keyOfLine));
             const wallCandidates = scopedLines.filter(line => !dimensionKeys.has(keyOfLine(line)));
-            let result = graphRoomAt(wallCandidates, x, y, scope?.box), detailsRemoved = 0;
+            const evidence = scope && roomEvidenceInSheet(scope, allSheets, plan.segs || [], drawing.src2?.texts || [], drawing.doors || []);
+            const verifiedRoom = evidence?.doors.length
+              ? roomFromThresholds(classifyRoomLines(evidence.lines, evidence.texts, evidence.doors), x, y, scope.box) : null;
+            let result = verifiedRoom ? { ...verifiedRoom, candidate: verifiedRoom }
+              : graphRoomAt(wallCandidates, x, y, scope?.box);
+            let detailsRemoved = 0;
             if (!result.candidate && drawing.src2?.detailSegs?.length) {
               const detailKeys = new Set(drawing.src2.detailSegs.map(keyOfLine));
               const reduced = wallCandidates.filter(line => !detailKeys.has(keyOfLine(line)));
@@ -1475,14 +1493,15 @@ function stepRooms(ctx) {
             const rectangle = result.candidate ? null : roomAtUnpickedPoint(wallCandidates, x, y);
             const fallback = rectangle && (!scope || rectangle.every(([px, py]) =>
               px >= scope.box[0] && px <= scope.box[2] && py >= scope.box[1] && py <= scope.box[3])) ? rectangle : null;
-            const corrected = result.candidate
-              ? straightenDoorThresholds(result.candidate.points, drawing.doors || []) : null;
+            const corrected = verifiedRoom || (result.candidate
+              ? straightenDoorThresholds(result.candidate.points, drawing.doors || []) : null);
             const points = corrected?.points || fallback;
             const openings = corrected?.runs || [];
             const counts = `対象図の線 ${scopedLines.length}本、寸法線を除外 ${scopedLines.length - wallCandidates.length}本、周辺 ${result.local}本、閉じた輪郭 ${result.faces ?? '未計算'}件`;
             const area = points ? polyArea(points) : 0;
             const canAdd = !!points && (!containing || (!owner().has(containing.i) && (area < containing.area * 0.85 || (openings.length > 0 && pip(containing.cx, containing.cy, points)))));
-            const method = result.candidate ? '交点を使う区画エンジン' : '矩形の再探索';
+            const method = verifiedRoom ? '敷居と壁線を使う区画エンジン'
+              : result.candidate ? '交点を使う区画エンジン' : '矩形の再探索';
             const message = [counts, points ? `候補 ${fmt(area, 2)}㎡（${method}）` : '閉じた候補がありません',
               containing ? `元の区画 ${fmt(containing.area, 2)}㎡` : '',
               detailsRemoved ? '細かい線のグループを除外 ' + detailsRemoved + '本' : '',
